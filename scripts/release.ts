@@ -29,7 +29,10 @@ const CHANGESET_DIR = join(REPO_ROOT, '.changeset')
 const RELEASE_BRANCH = 'main'
 const NPM_REGISTRY = 'https://registry.npmjs.org'
 const WORKFLOW_URL = 'https://github.com/cabinet-fe/infinite-table/actions/workflows/release.yml'
-/** 与 release.yml 发布 job 相同的检查命令；check:exports 校验 dist，必须排在 build 之后 */
+/**
+ * 与 release.yml 发布 job 相同的检查命令；check:exports 校验 dist，必须排在 build 之后。
+ * CI 的 test 排除性能基准（绝对吞吐阈值只适用于独占 CPU 的本机），本地发版前全量执行
+ */
 const CI_CHECK_SCRIPTS = ['test', 'build', 'check:exports'] as const
 
 const RECOVERY_HELP = `

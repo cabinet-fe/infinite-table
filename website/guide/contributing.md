@@ -122,6 +122,7 @@ node playground/scripts/smoke.mjs
 - 浏览器入口：`playground/bench.html`。
 - 运行：任何一次 `bun run test` / `bun run test:changed` 命中 playground 时都会执行。
 - 未达标即测试失败，性能回归不允许进 `main`。
+- 阈值是按 M 系列 macOS 基线设定的绝对值，属本机门禁：`bun run release` 发版前全量执行；发版 CI 的测试步骤排除 `playground/src/bench`（共享 runner 慢 3~5 倍，绝对吞吐阈值必挂）。
 - 报告与 JSON 基线落档 `playground/results/`，保留最近 30 份。
 
 当前阈值（`playground/src/bench/thresholds.ts`）：
@@ -161,7 +162,7 @@ node playground/scripts/smoke.mjs
 
 3. 执行 `bun run release`：依次完成前置检查（含可发布包与版本占用查询）、changeset version、`bun install`、全量 `bun run test` / `build` / `check:exports`、commit、push。支持 `--dry-run` 演练（跑完检查后回滚工作区）与 `--force` 跳过分支检查。
 4. push 触碰 `packages/*/CHANGELOG.md` 后自动触发 `.github/workflows/release.yml`：
-   - `bun install --frozen-lockfile` → `bun run test` → `bun run build` → `bun run check:exports`；
+   - `bun install --frozen-lockfile` → `bun run test`（排除性能基准）→ `bun run build` → `bun run check:exports`；
    - 剥离发布清单的 workspace devDependencies；
    - 经 npm trusted publishing（OIDC、provenance）发布；
    - 成功后推送 `infinitable@X.Y.Z` tag 并建同名 GitHub Release（正文取 CHANGELOG 对应版本段）。

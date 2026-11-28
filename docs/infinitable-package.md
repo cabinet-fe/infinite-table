@@ -362,7 +362,7 @@ npm view infinitable versions   # 查已发布版本（CI 幂等发布，无空�
 | 步骤 | 内容 |
 | --- | --- |
 | 1 | bun 1.4.2 + Node 24 + 固定 npm@11（trusted publishing 需 ≥11.5.1） |
-| 2 | `bun install --frozen-lockfile` → `bun run test` → `bun run build`（tsc -b + 全部 `packages/*` vp build，含 build-types.mjs 类型装配与 assert-chart-chunk）→ `bun run check:exports`（上表 8 条守卫） |
+| 2 | `bun install --frozen-lockfile` → `bun run test`（CI 排除 `playground/src/bench` 性能基准：绝对吞吐阈值按 M 系列 macOS 基线设定，共享 runner 慢 3~5 倍必挂，基准由 `bun run release` 发版前在本机全量执行）→ `bun run build`（tsc -b + 全部 `packages/*` vp build，含 build-types.mjs 类型装配与 assert-chart-chunk）→ `bun run check:exports`（上表 8 条守卫） |
 | 3 | `scripts/release/normalize-manifest.ts` 剥离 devDependencies（全是 `workspace:*` 内部包，无法发布；dist 已自包含），并校验依赖字段无 `workspace:` / `catalog:` 残留。CI 专用临时改动，不落库 |
 | 4 | `changesets/action/publish@v2` → `changeset publish`：npm OIDC trusted publishing 免 token（id-token: write + npmjs.com Trusted Publisher 配置），`NPM_CONFIG_PROVENANCE=true` 带 provenance；发布成功后经 GitHub API 推 `infinitable@X.Y.Z` tag，并以 CHANGELOG 对应版本段为正文建同名 GitHub Release |
 
