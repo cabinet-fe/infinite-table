@@ -80,7 +80,7 @@
     },
     "packages/infinitable": {
       "name": "infinitable",
-      "version": "0.3.4",
+      "version": "0.4.0",
       "devDependencies": {
         "@infinitable/formulas": "workspace:*",
         "@infinitable/grid": "workspace:*",
