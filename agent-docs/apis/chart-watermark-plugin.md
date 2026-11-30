@@ -1,13 +1,13 @@
 ---
 title: chart 图表插件与 watermark 水印插件
-description: infinitable 官方插件：createChartPlugin 单元格图表（resolveCellChart 按格声明，Chart.js 按需动态加载 + 离屏出图 + cell 级位图缓存 blit 上屏，bar/line/area/pie 四类；handle 提供 getChartSpec/loadLibrary）与 createWatermarkPlugin 文字平铺水印（顶层 overlay 预留位绘制，锚定视口不随滚动，updateConfig 运行时改配置）。
+description: infinitable 官方插件：createChartPlugin 单元格图表（resolveCellChart 按格声明，Chart.js 按需动态加载 + 离屏出图 + cell 级位图缓存 blit 上屏，bar/line/area/pie 四类；handle 提供 resolveCellChart/getChartSpec/loadLibrary，句柄不是 EnginePlugin，经 ListTableOptions.resolveCellChart 构造缝注入）与 createWatermarkPlugin 文字平铺水印（协议插件，经 registerPainter 注册顶层 overlay 绘制器，锚定视口不随滚动，updateConfig 运行时改配置）。
 aliases: [chart 插件, watermark 插件, 水印, 单元格图表, ChartPlugin, WatermarkPlugin, loadChartJs, parseChartDeclaration]
-keywords: [createChartPlugin, ChartPluginOptions, ChartPluginHandle, resolveCellChart, getChartSpec, loadLibrary, ChartType, bar, line, area, pie, ChartSpec, chart.js, createWatermarkPlugin, WatermarkHandle, WatermarkTextConfig, updateConfig, isEnabled, 图表, 迷你图, 水印, 平铺水印, 图表格]
+keywords: [createChartPlugin, ChartPluginOptions, ChartPluginHandle, resolveCellChart, getChartSpec, loadLibrary, ChartType, bar, line, area, pie, ChartSpec, ChartCellMedia, ChartCellMediaSize, chart.js, createWatermarkPlugin, WatermarkHandle, WatermarkPluginOptions, canvasFactory, WatermarkTextConfig, updateConfig, isEnabled, 图表, 迷你图, 水印, 平铺水印, 图表格, 领域面插件, 构造缝注入, "missing the following properties from type 'EnginePlugin'"]
 ---
 
 # chart 图表插件与 watermark 水印插件
 
-`infinitable`（plugins 层）导出两个官方插件：`createChartPlugin`（单元格图表——格声明（类型 + 数据）经 Chart.js 在插件侧离屏出图，位图落 core L2 media 的 cell 级 MediaCache blit 上屏，滚动滚回命中直贴无闪；Chart.js 按需动态 `import('chart.js')` 独立分包，不强制安装）与 `createWatermarkPlugin`（文字平铺水印——绘制在顶层 overlay 预留位即 sky 层最顶，覆盖在表格内容之上，锚定视口不随滚动平移）。两者都实现 `EnginePlugin` 契约（定义在 `@infinitable/protocol` 契约包）：构造 `options.plugins` 传入或 `table.use()` 注册即挂载。插件分类：watermark 为协议插件（mount 只收 `EngineAssembly`，任意引擎可挂，PivotGrid 跨引擎挂载即证明）；chart 为领域面插件（能力经 `ListTableOptions.chartMediaResolver` 构造缝注入 table 引擎，换引擎即失效）。
+`infinitable`（plugins 层）导出两个官方插件工厂：`createChartPlugin`（单元格图表——格声明（类型 + 数据）经 Chart.js 在 chart 模块侧离屏出图，位图落 table 引擎 L2 media 层的 cell 级 MediaCache blit 上屏，滚动滚回命中直贴无闪；Chart.js 按需动态 `import('chart.js')` 独立分包，不强制安装）与 `createWatermarkPlugin`（文字平铺水印——绘制在顶层 overlay 槽位即 sky 层最顶，覆盖在表格内容之上，锚定视口不随滚动平移）。两者的挂载形态不同（0.4.0 起）：watermark 是协议插件（`EnginePlugin` 契约定义在 `@infinitable/protocol` 契约包，`mount` 只收 `EngineAssembly`，任意引擎可挂，PivotGrid 跨引擎挂载即证明），返回值同时是 `EnginePlugin` 与运行时句柄，构造 `options.plugins` 传入或 `table.use()` 注册即挂载；chart 不是插件——`createChartPlugin()` 返回的 `ChartPluginHandle` 只有 `resolveCellChart` / `getChartSpec` / `loadLibrary`，不实现 `EnginePlugin`（放进 `plugins` 数组类型不通过），须把 `chart.resolveCellChart` 作为 `ListTableOptions.resolveCellChart` 构造缝注入 table 引擎（换引擎即失效，属领域面模块）。
 
 ## 快速上手
 
@@ -37,7 +37,8 @@ const table = new ListTable({
   rowCount: 2,
   rowHeight: 110, // 图表格给足高度
   resolveDisplayValue: (col, row) => (col === 0 ? `指标-${row}` : ''),
-  plugins: [chart, watermark], // 构造即挂载
+  resolveCellChart: chart.resolveCellChart, // chart 句柄不是插件：经构造缝注入（0.4.0 起）
+  plugins: [watermark], // 协议插件构造即挂载
   hostOptions: { container },
 })
 // => 第 1 列为 110px 高的柱状图位图（Chart.js 首次动态加载）；水印平铺覆盖其上
@@ -100,8 +101,25 @@ export interface ChartPluginOptions {
   chartJsModule?: typeof import('chart.js') | Promise<typeof import('chart.js')>
 }
 
-/** 插件句柄：EnginePlugin 契约 + 渲染通路消费的解析/加载入口 */
-export interface ChartPluginHandle extends EnginePlugin {
+/** 图表位图生产尺寸：width/height 为格 CSS 像素，dpr 为出图设备像素比 */
+export interface ChartCellMediaSize {
+  width: number
+  height: number
+  dpr: number
+}
+
+/** 格内图表媒体描述（结构等价于 ListTableOptions.resolveCellChart 的返回契约，引擎侧类型 CellChartMedia） */
+export interface ChartCellMedia {
+  /** 内容 key：按图表声明内容生成（内容变更自然换 key） */
+  key: string
+  /** 位图生产：未命中缓存时调用；首次含库加载为异步 */
+  produce(size: ChartCellMediaSize): Promise<LoadedImage> | LoadedImage
+}
+
+/** 图表句柄（不实现 EnginePlugin，0.4.0 起不再作为插件挂载）：格 → 媒体解析器、声明解析与按需加载入口 */
+export interface ChartPluginHandle {
+  /** 格 → 图表媒体解析器；直接作为 ListTableOptions.resolveCellChart 注入引擎 */
+  readonly resolveCellChart: (col: number, row: number) => ChartCellMedia | null
   /** 解析指定格的图表声明为 ChartSpec；未声明或非法声明返回 null（不抛异常） */
   getChartSpec(col: number, row: number): ChartSpec | null
   /** 按需加载 Chart.js（首次触发动态 import 并注册全量 registerables，之后共享模块缓存） */
@@ -143,7 +161,15 @@ export interface WatermarkHandle extends EnginePlugin {
   isEnabled(): boolean
 }
 
-export function createWatermarkPlugin(config: WatermarkTextConfig): WatermarkHandle
+export interface WatermarkPluginOptions {
+  /** 可选离屏画布工厂（缺省 document.createElement('canvas')；测试或无头环境注入）（0.4.0 起新增） */
+  canvasFactory?: CanvasFactory
+}
+
+export function createWatermarkPlugin(
+  config: WatermarkTextConfig,
+  options?: WatermarkPluginOptions,
+): WatermarkHandle
 ```
 
 ## 参数说明
@@ -152,7 +178,7 @@ export function createWatermarkPlugin(config: WatermarkTextConfig): WatermarkHan
 
 | 参数 | 类型 | 默认 | 必填 | 约束 |
 | --- | --- | --- | :---: | --- |
-| `resolveCellChart` | `(col, row) => ChartCellDeclaration \| null \| undefined` | — | 否 | 与 core `resolveCellImage` 同风格；返回声明的格按图表位图渲染，null 走常规管线 |
+| `resolveCellChart` | `(col, row) => ChartCellDeclaration \| null \| undefined` | — | 否 | 与 `ListTableOptions.resolveCellImage` 同风格；返回声明的格按图表位图渲染，null 走常规管线 |
 | `createCanvas` | `() => HTMLCanvasElement` | DOM canvas | 否 | 离屏画布工厂（测试注入） |
 | `chartJsModule` | `typeof import('chart.js') \| Promise<typeof import('chart.js')>` | 动态加载 | 否 | Chart.js 模块注入（测试注入；运行时缺省 `import('chart.js')`） |
 
@@ -166,24 +192,25 @@ export function createWatermarkPlugin(config: WatermarkTextConfig): WatermarkHan
 
 `WatermarkTextConfig`（`enabled`/`text` 必填，样式字段缺省：`fontSize` 14、`color` `'#000000'`、`opacity` 0.12、`rotate` -30、`gapX` 160、`gapY` 120）：见签名块内注释。
 
+`ChartCellMedia` / `ChartCellMediaSize`（0.4.0 起转出）：格内图表媒体描述与尺寸词汇——`ChartCellMedia` 为 `{ key, produce(size) }` 形态（内容 key + 位图生产函数），`ChartCellMediaSize` 为 `{ width, height, dpr }`；结构等价于 `ListTableOptions.resolveCellChart` 的返回契约（引擎侧类型 `CellChartMedia`，主入口导出），宿主自绘 overlay 直用插件出图通路时消费。
+
 ## 方法与事件
 
-`createChartPlugin(options)` — 返回 `ChartPluginHandle`（同时是 `EnginePlugin`）：
+`createChartPlugin(options)` — 返回 `ChartPluginHandle`（不实现 `EnginePlugin`，没有 `mount` / `unmount`；0.4.0 起不再放进 `plugins`）：
 
-- `mount(table)` — 把「格 → 图表媒体」解析器写入引擎 chart 预留位（core L2 media）；晚挂载（`table.use`）补一次全量重建即时上图。
-- `unmount(table)` — 解析器是本插件时置 null。
+- `resolveCellChart(col, row)` — 格 → 图表媒体解析器；作为 `ListTableOptions.resolveCellChart` 注入引擎后，返回声明的格在 L2 media 层按位图渲染。同一声明对象按内容 key memo，内容变更即换新 media，须对该格调 `table.refreshCell(col, row)` 定向失效重出图。
 - `getChartSpec(col, row)` — 独立解析（冒烟断言/取数用）；未声明或非法返回 null。
 - `loadLibrary()` — 按需加载 Chart.js：首次调用触发动态 import 并 `Chart.register(...registerables)`（chart.js 4 树摇设计不自动注册，缺这步 `new Chart` 抛 `bar is not a registered controller`），之后模块级缓存共享。
 
-出图通路（插件内部）：离屏 canvas 上同步确定性出图（`responsive: false` + `animation: false` + 显式 `devicePixelRatio`），双画布协议（chart.js destroy 会清 scratch 画布，产物先拷出到 output 画布）；配色由出图器确定性缺省色板（9 色循环），单元格声明不携带配色。产物位图经 cell 级位图缓存（key = 声明内容 key + 格尺寸 + DPR），同 key 并发出图由 core 单飞收敛。
+出图通路（插件内部）：离屏 canvas 上同步确定性出图（`responsive: false` + `animation: false` + 显式 `devicePixelRatio`），双画布协议（chart.js destroy 会清 scratch 画布，产物先拷出到 output 画布）；配色由出图器确定性缺省色板（9 色循环），单元格声明不携带配色。产物位图经 cell 级位图缓存（key = 声明内容 key + 格尺寸 + DPR），同 key 并发出图由 table 引擎单飞收敛。
 
-`createWatermarkPlugin(config)` — 返回 `WatermarkHandle`（同时是 `EnginePlugin`）：
+`createWatermarkPlugin(config, options?)` — 返回 `WatermarkHandle`（同时是 `EnginePlugin`，`name` 固定为 `'watermark'`）：
 
-- `mount(table)` — `enabled` 时写 overlay painter（sky 层最顶），触发 sky 整层失效一帧内生效。
-- `unmount(table)` — 置 null 还原预留位（承载节点摘除、绘制面清空）。
+- `mount(engine)` — `enabled` 时经 `engine.registerPainter({ id: 'watermark', slot: 'overlay', paint })` 注册 overlay 绘制器（sky 层最顶），触发 sky 整层失效一帧内生效；返回的清理函数与 `unmount` 同一实现。
+- `unmount(engine)` — 注销 overlay 绘制器、清空水印瓦片缓存并释放引擎引用（幂等）。
 - `updateConfig(patch)` — 浅合并 + 无变化守卫；挂载态即时重绘，未挂载只改配置（mount 时按新配置生效）。
 - `getConfig()` — 缺省值并入后的完整快照副本；`isEnabled()` — `config.enabled`。
-- 水印锚定视口不随滚动平移（sky 层不参与滚动 band 失效）；节点不可命中（pointer 事件透传）；内容之下的衬底水印场景改用 core `setUnderlayPainter`。
+- 水印锚定视口不随滚动平移（sky 层不参与滚动 band 失效）；节点不可命中（pointer 事件透传）；内容之下的衬底水印场景改用 `registerPainter({ slot: 'underlay', … })`（0.4.0 起）。无头/离屏环境经第二参数 `options.canvasFactory` 注入离屏画布工厂（缺省 `document.createElement('canvas')`）。
 
 ## 典型示例
 
@@ -199,7 +226,7 @@ const declarations: ChartCellDeclaration[] = Array.from({ length: 6 }, (_, v) =>
   datasets: [{ label: '销量', data: [20 + v * 6, 14 + v * 3, 28 - v * 2, 18 + v * 4] }],
 }))
 
-const plugin = createChartPlugin({
+const chart = createChartPlugin({
   resolveCellChart: (col, row) => (col === 1 ? declarations[row % 6] ?? null : null),
 })
 
@@ -214,7 +241,7 @@ const table = new ListTable({
   rowCount: 400,
   rowHeight: 84,
   resolveDisplayValue: (col, row) => (col === 0 ? `地区-${row}` : ''),
-  plugins: [plugin],
+  resolveCellChart: chart.resolveCellChart, // 句柄不是插件：经构造缝注入
   hostOptions: { container },
 })
 
@@ -227,7 +254,7 @@ const table = new ListTable({
 import { createChartPlugin, ListTable } from 'infinitable'
 
 let revision = 0
-const plugin = createChartPlugin({
+const chart = createChartPlugin({
   resolveCellChart: (col, row) =>
     col === 1
       ? {
@@ -246,7 +273,7 @@ const table = new ListTable({
   rowCount: 1,
   rowHeight: 110,
   resolveDisplayValue: (col) => (col === 0 ? '趋势' : ''),
-  plugins: [plugin],
+  resolveCellChart: chart.resolveCellChart, // 句柄不是插件：经构造缝注入
   hostOptions: { container },
 })
 
@@ -298,7 +325,8 @@ console.log(handle.getConfig()) // => { enabled: true, text: '...', fontSize: 16
 > - 图表格与图片格同走 L2 media 层：`resolveCellChart` 返回声明的格整格按位图渲染，不叠加文本。
 > - 声明对象要身份稳定：每次 `resolveCellChart` 返回新字面量也能工作（内容 key 比对），但长列表应共享声明数组（身份稳定保证 memo 与缓存收敛），滚动场景以取模或查表返回。
 > - 数据变更必须调 `table.refreshCell(col, row)` 触发定向失效——resolveCellChart 是拉取式 hook，引擎不会自动感知声明数据变化。
-> - 水印插件独占顶层 overlay 预留位（单写方槽位）：同表再挂第二个 watermark 插件会互相覆盖 painter；多种顶层覆盖内容须在一个 painter 内自绘。
+> - 0.4.0 破坏性变更：图表不再作为插件挂载——`createChartPlugin()` 返回的句柄不实现 `EnginePlugin`（没有 `name` / `mount`），`plugins: [chart]` 类型报错；改把 `chart.resolveCellChart` 作为 `ListTableOptions.resolveCellChart` 注入。
+> - 水印插件 `name` 固定为 `'watermark'`：同一引擎再挂第二个 watermark 实例会先卸载旧实例再挂新实例（插件按 `name` 去重），两层水印不叠加；其他顶层覆盖内容各自经 `registerPainter` 注册 overlay 绘制器，与水印按 `order` 叠加共存（0.4.0 起注册制，取代单写方槽位）。
 > - `WatermarkTextConfig` 与打印水印（`apis/print-plugin.md` 的 `PrintConfig.watermark`）同一配置模型，三端（表格水印/打印水印）缺省值一致。
 
 ## 常见问题
@@ -322,12 +350,34 @@ new ListTable({
   rowCount: 1,
   rowHeight: 110,
   resolveDisplayValue: (_col) => '',
-  plugins: [
-    createChartPlugin({
-      resolveCellChart: (col) =>
-        col === 1 ? { type: 'pie', datasets: [{ data: [35, 25, 22, 18] }] } : null,
-    }),
-  ],
+  resolveCellChart: createChartPlugin({
+    // 句柄不是插件：解析器直接作为构造缝注入
+    resolveCellChart: (col) =>
+      col === 1 ? { type: 'pie', datasets: [{ data: [35, 25, 22, 18] }] } : null,
+  }).resolveCellChart,
+  hostOptions: { container },
+})
+```
+
+### `plugins` 里放 chart 句柄报 `Type 'ChartPluginHandle' is missing the following properties from type 'EnginePlugin': name, mount`
+
+原因：0.4.0 起 `createChartPlugin()` 返回的句柄不再是插件。修复：不放进 `plugins`，改经 `ListTableOptions.resolveCellChart` 注入。
+
+```ts
+import { createChartPlugin, ListTable } from 'infinitable'
+
+const chart = createChartPlugin({
+  resolveCellChart: (col) => (col === 1 ? { type: 'bar', datasets: [{ data: [12, 26, 18] }] } : null),
+})
+
+const container = document.querySelector<HTMLDivElement>('#table')!
+const table = new ListTable({
+  width: 320,
+  height: 110,
+  columns: [{ title: '指标', width: 160 }, { title: '图', width: 150 }],
+  rowCount: 1,
+  resolveDisplayValue: (_col, _row) => '',
+  resolveCellChart: chart.resolveCellChart, // 正确：解析器经构造缝注入
   hostOptions: { container },
 })
 ```

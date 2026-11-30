@@ -171,11 +171,13 @@ export interface RenderHostOptions {
   height: number
   /** 设备像素比（缺省取运行环境 window.devicePixelRatio，无 window 环境回落 1） */
   dpr?: number
+  /** 环境 dpr 读取源（0.4.0 起）：构造初值与运行期 DPR 跟随都经它取值；缺省 window.devicePixelRatio（无 window 回落 1），无 window 环境注入固定值驱动像素相关路径 */
+  resolveEnvironmentDpr?: () => number
   /** 上屏容器：各层 canvas 以绝对定位叠放进去；缺省为离屏模式 */
   container?: HTMLElement
   /** 事件源：提供后启用事件系统（缺省取 container） */
   eventsTarget?: EventTargetLike
-  /** canvas 工厂（缺省 document.createElement('canvas')，测试可注入假画布） */
+  /** canvas 工厂（缺省 document.createElement('canvas')，测试可注入假画布；无 DOM 环境必须注入） */
   createCanvas?: CanvasFactory
   /** 帧调度（缺省 rAF，测试可注入同步执行） */
   scheduleFrame?: FrameScheduleFn
@@ -230,23 +232,31 @@ export type SceneEventType =
   | 'pointerdown'
   | 'pointermove'
   | 'pointerup'
-  | 'click'
-  | 'dblclick'
+  | 'keydown'
+  | 'keyup'
   | 'contextmenu'
-  | 'wheel'
+  | 'touchstart'
+  | 'touchmove'
+  | 'touchend'
+  | 'touchcancel'
 
 export interface SceneEvent {
-  type: SceneEventType
-  /** 层坐标（CSS 像素） */
-  x: number
-  y: number
-  /** 事件目标节点（命中节点） */
-  target: SceneNode
-  /** 当前冒泡节点 */
-  currentTarget: SceneNode
-  originalEvent: unknown
-  /** 阻止继续冒泡 */
-  stopPropagation(): void
+  readonly type: SceneEventType
+  /** 命中节点；键盘事件不命中，为 null */
+  readonly target: SceneNode | null
+  /** 层坐标（CSS 像素）；键盘事件为 0 */
+  readonly x: number
+  readonly y: number
+  readonly deltaX: number
+  readonly deltaY: number
+  readonly key: string | undefined
+  readonly shiftKey: boolean
+  readonly ctrlKey: boolean
+  readonly metaKey: boolean
+  /** 指针按键（0 主键 / 1 中键 / 2 次键）；键盘/触摸为 undefined（按主键处理） */
+  readonly button?: number
+  /** 原始 DOM 事件（最小结构，类型 DomEventLike 未导出；需要时调 preventDefault?.()） */
+  readonly originalEvent: DomEventLike
 }
 
 // ---- 命令式路径助手（不经场景树、直接在 2D 上下文铺路径；@infinitable/render 包
@@ -320,7 +330,7 @@ export function roundRectPath(
 | `width` / `height` | `number` | — | 是 | 视口尺寸（CSS 像素） |
 | `dpr` | `number` | 环境值 | 否 | 无 window 环境（headless/离屏）回落 1；运行期 DPR 变化（浏览器缩放/跨屏）宿主自动跟随：以新 dpr 重设全部已建层物理尺寸并整层重绘，实例不重建 |
 | `container` | `HTMLElement` | 离屏 | 否 | 各层 canvas 绝对定位叠放（DOM 按 LAYER_ORDER 声明 z 序插入，惰性建层叠放不变）；容器须 position 非 static |
-| `eventsTarget` | `EventTarget` | `container` | 否 | 提供后启用 federated 事件系统 |
+| `eventsTarget` | 结构类型（未导出，`EventTargetLike`：`addEventListener` / `removeEventListener`，可选 `getBoundingClientRect`；真实 `HTMLElement` 天然满足） | `container` | 否 | 提供后启用 federated 事件系统（缺省取 `container`；两者皆缺则不建事件系统） |
 | `createCanvas` | `() => RenderCanvas` | DOM canvas | 否 | 测试注入假画布 |
 | `scheduleFrame`/`cancelFrame` | 帧调度函数 | rAF | 否 | 测试注入同步执行 |
 | `measureText` | `(text, font) => Size` | 测量画布 | 否 | 文本测量覆盖 |
@@ -348,23 +358,24 @@ export function roundRectPath(
 
 - 绘制序：父节点 `paint` 后按 `children` 顺序绘制子节点；节点坐标为父坐标系局部坐标，层坐标 = 累加祖先偏移。
 - `paintedBounds()` — 绘制超出自身几何的节点（如向邻格溢出的文本格）覆盖此方法把溢出段并入，防脏区剔除漏画。
-- `on/off` — 场景事件（`SceneEventType`）；事件经 EventSystem 命中后从命中节点沿 parent 链冒泡，`stopPropagation` 中断。
+- `on(type, listener)` / `off` — 订阅 / 退订场景事件（`on` 返回退订函数）；事件经 EventSystem 命中后从命中节点沿 parent 链逐级 `handleEvent` 冒泡到层根（0.4.0 起 `SceneEvent` 没有 `stopPropagation`，冒泡不可中断），未命中与键盘事件从最顶层场景根开始派发。
 - `removeChildren(predicate)` — 单趟 O(children) 批量摘除，返回被摘除节点（parent 已置空）。
 
-`SceneEvent` 事件类型集：`pointerdown`/`pointermove`/`pointerup`/`click`/`dblclick`/`contextmenu`/`wheel`；`x`/`y` 为层坐标。
+`SceneEvent` 事件类型集：`pointerdown`/`pointermove`/`pointerup`/`keydown`/`keyup`/`contextmenu`/`touchstart`/`touchmove`/`touchend`/`touchcancel`（0.4.0 起不派发 `click`/`dblclick`/`wheel`）；`x`/`y` 为层坐标，`deltaX`/`deltaY`/`key`/`shiftKey`/`ctrlKey`/`metaKey`/`button` 取自原始 DOM 事件（缺省 `0` / `false` / `undefined`），`originalEvent.preventDefault?.()` 阻止浏览器默认行为。
 
 ## 典型示例
 
 ### 离屏渲染（无 DOM 上屏，测试/预渲染）
 
 ```ts
-import { createRenderHost, SceneNode } from 'infinitable'
+import { createRenderHost, SceneNode, type RenderContext } from 'infinitable'
 
 const host = createRenderHost({ width: 200, height: 100, dpr: 1 }) // 无 container：离屏
 const layer = host.createLayer({ kind: 'body' })
 
 class TextNode extends SceneNode {
-  override paint(ctx: { fillStyle: string; font: string; fillText(t: string, x: number, y: number): void }): void {
+  // paint 只收引擎窄上下文 RenderContext（子类覆盖不得声明更窄的结构类型，否则类型不兼容）
+  override paint(ctx: RenderContext): void {
     ctx.fillStyle = '#1f2329'
     ctx.font = '12px sans-serif'
     ctx.fillText('离屏渲染', 8, 20)
@@ -375,7 +386,7 @@ host.submitInvalidation('body', { type: 'full' })
 // canvasElement 可经 layer.canvasElement 取走位图做断言或上传
 ```
 
-### 场景事件（点击命中节点）
+### 场景事件（指针按下命中节点）
 
 ```ts
 import { createRenderHost, SceneNode } from 'infinitable'
@@ -388,9 +399,9 @@ const layer = host.createLayer({ kind: 'body' })
 const card = new SceneNode({ x: 20, y: 20, width: 100, height: 50 })
 layer.root.appendChild(card)
 
-const off = card.on('click', (event) => {
-  console.log('点击了卡片', event.x, event.y) // x/y 为层坐标
-  event.stopPropagation()
+const off = card.on('pointerdown', (event) => {
+  console.log('按下了卡片', event.x, event.y, event.button) // x/y 为层坐标；button 0 主键
+  event.originalEvent.preventDefault?.() // 需要时阻止浏览器默认行为
 })
 // off() 退订
 ```
@@ -448,8 +459,9 @@ host.submitInvalidation('sky', { type: 'full' })
 > - 无可靠脏区时必须用 `{ type: 'full' }`，禁止猜小块导致残影。
 > - 容器不传即离屏模式：canvas 不挂 DOM、无事件系统（`eventsTarget` 缺省取 container）。
 > - `SceneNode.paint` 的 ctx 已平移到本节点局部原点（且已按 dpr 缩放），坐标计算用格内局部坐标即可。
-> - 运行期 DPR 变化宿主自动跟随（window resize + matchMedia resolution 双通道）；显式 `resize(w, h, dpr)` 传 dpr 才更新内部 dpr。
-> - `ListTable` 的 ground/sky 整层绘制预留位经 `table.setUnderlayPainter`/`setOverlayPainter` 挂接，不直接操作 host 建层。
+> - 运行期 DPR 变化宿主自动跟随（window resize + matchMedia resolution 双通道，读取源为 `resolveEnvironmentDpr`，0.4.0 起可注入）；显式 `resize(w, h, dpr)` 传 dpr 才更新内部 dpr。
+> - 无 DOM 环境（0.4.0 起）：不注入 `createCanvas` 时缺省实现读 `globalThis.document`，无 DOM 抛出明确错误（不再是 `ReferenceError`）——离屏/无头场景注入 `createCanvas` 工厂或表格侧 `ListTableOptions.doc` 文档源。
+> - `ListTable` 的整层绘制器经 `table.registerPainter({ id, slot, order, paint })` 注册（0.4.0 起，返回注销函数），不直接操作 host 建层。
 > - `dashedLine`/`roundRectPath` 从 `@infinitable/render` 包公共面与 `infinitable` 主入口均可导入（本轮起主入口已转出）。
 > - 引擎 `RenderContext` 没有 `setLineDash` 与 `roundRect`：虚线与圆角矩形一律用 `dashedLine`/`roundRectPath` 铺路径，本引擎上下文上不存在这两个 canvas 原生成员。
 

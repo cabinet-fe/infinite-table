@@ -2,12 +2,12 @@
 title: 图片格与浮动对象（media 层）
 description: infinitable 媒体能力：resolveCellImage 按格图片（L2 media 层窗口化加载 + 位图 LRU 无闪协议，imageServiceOptions 配预算/并发/加载器注入，table.imageService 实例订阅 onImageLoad/onImageError）、CellChartMedia 图表格媒体描述（chart 插件出图路由）与 table.floatObjects 浮动对象层（格上图片拖拽、8 缩放手柄 + 旋转、onTransformEnd 写回）。导出类型 LoadedImage/FloatObject/FloatTransformEndEvent。
 aliases: [图片, 浮动对象, FloatObject, ImageService, MediaCache, FloatObjectLayer, 媒体层]
-keywords: [resolveCellImage, imageServiceOptions, table.imageService, onImageLoad, onImageError, loadImage, LoadedImage, maxCacheBytes, concurrency, placeholderDelay, CellChartMedia, floatObjects, onTransformEnd, onDragEnd, rotation, 图片加载, 浮动图片, 缩放, 旋转, 图表格]
+keywords: [resolveCellImage, imageServiceOptions, table.imageService, onImageLoad, onImageError, loadImage, LoadedImage, maxCacheBytes, concurrency, placeholderDelay, CellChartMedia, FloatAnchor, FloatGeometry, FloatDragEndEvent, floatObjects, onTransformEnd, onDragEnd, rotation, 图片加载, 浮动图片, 缩放, 旋转, 图表格]
 ---
 
 # 图片格与浮动对象（media 层）
 
-`infinitable`（core 层）导出媒体类型 `LoadedImage`（加载完成的位图）、`CellChartMedia`（图表格媒体描述：内容 key + 位图生产者）、`FloatObject`（浮动对象）与 `FloatTransformEndEvent`/`FloatTransformHandle`。媒体服务实例面挂在 `ListTable` 上：`table.imageService`（图片资源服务：窗口化加载 + 解码位图 LRU + 无闪协议，供宿主配置与订阅事件）与 `table.floatObjects`（浮动对象层：格上图片/图表的选中、拖拽、8 缩放手柄 + 旋转手柄）。图片加载服务与位图缓存类（原 `ImageService`/`MediaCache`/`FloatObjectLayer`，0.1.2 起不再导出）经实例面消费；格内图片/图表渲染在 L2 media 层（与 body 文本层分离），浮动对象挂 sky 层最顶、随滚动帧级跟随。
+`infinitable`（grid/table 层）导出媒体类型 `LoadedImage`（加载完成的位图）、`CellChartMedia`（图表格媒体描述：内容 key + 位图生产者）、`FloatObject`（浮动对象：`anchor` 用 `FloatAnchor`（`{ from, to, offsetX, offsetY }`，格坐标为 `CellAddress`）、几何词汇 `FloatGeometry`）与 `FloatTransformEndEvent`/`FloatDragEndEvent`/`FloatTransformHandle`（0.4.0 起转出 `FloatAnchor`/`FloatGeometry`/`FloatDragEndEvent`）。媒体服务实例面挂在 `ListTable` 上：`table.imageService`（图片资源服务：窗口化加载 + 解码位图 LRU + 无闪协议，供宿主配置与订阅事件）与 `table.floatObjects`（浮动对象层：格上图片/图表的选中、拖拽、8 缩放手柄 + 旋转手柄）。图片加载服务与位图缓存类（原 `ImageService`/`MediaCache`/`FloatObjectLayer`，0.1.2 起不再导出）经实例面消费；格内图片/图表渲染在 L2 media 层（与 body 文本层分离），浮动对象挂 sky 层最顶、随滚动帧级跟随。
 
 ## 快速上手
 
@@ -72,7 +72,7 @@ export interface FloatObject {
   /** image 首批；chart/dom 预留（未加载内容时画占位） */
   kind: 'image' | 'chart' | 'dom'
   anchor: {
-    from: { col: number; row: number } // 格坐标（0 基；统一入口类型名 GridCellRef）
+    from: { col: number; row: number } // 格坐标（0 基；统一入口类型名 CellAddress）
     to: { col: number; row: number }
     offsetX: number
     offsetY: number

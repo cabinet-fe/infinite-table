@@ -1,30 +1,30 @@
 ---
 title: createPrintPlugin 打印插件
-description: infinitable 打印插件 createPrintPlugin（ureport2 双模式移植，headless 内核 + DOM 输出）：handle.paginate 分页（fitpage 行高累加 / fixrows 固定行数、重复表头、分组换页、fit-width 缩放）、buildDocumentHtml 页面 HTML、print iframe 打印输出与 openPreview 预览弹层；PrintSource 供数适配（cellImage 格内图片通道——签名图等经 <img> 进打印），PrintConfig 纸张/边距/页眉页脚占位符（{page}/{pageSum:COL}）与水印配置，derivePrintableArea 可用打印区域推导（96dpi mm→px、边距归一化、页眉页脚预留）。
+description: infinitable 打印插件 createPrintPlugin（ureport2 双模式移植，headless 内核 + DOM 输出）：handle.paginate 分页（fitpage 行高累加 / fixrows 固定行数、重复表头、分组换页、fit-width 缩放）、buildDocumentHtml 页面 HTML、print iframe 打印输出与 openPreview 预览弹层；供数走协议 GridReadView（getCellImage 格内图片通道——签名图等经 <img> 进打印，0.4.0 起），PrintConfig 纸张/边距/页眉页脚占位符（{page}/{pageSum:COL}）与水印配置，derivePrintableArea 可用打印区域推导（96dpi mm→px、边距归一化、页眉页脚预留）。
 aliases: [print 插件, 打印, 打印预览, paginate, 分页, printPages, openPrintPreview]
-keywords: [createPrintPlugin, PrintPluginOptions, PrintPluginHandle, paginate, buildDocumentHtml, print, openPreview, PrintConfig, PrintSource, cellImage, paperSize, A4, orientation, landscape, fitpage, fixrows, headerRepeatRows, groupBreakBy, "pageSum", PrintPaperPreset, derivePrintableArea, PrintableArea, 打印, 分页, 页眉页脚, 页边距, 可用页宽, 套打, 打印预览]
+keywords: [createPrintPlugin, PrintPluginOptions, PrintPluginHandle, paginate, buildDocumentHtml, print, openPreview, PrintConfig, GridReadView, getCellImage, paperSize, A4, orientation, landscape, fitpage, fixrows, headerRepeatRows, groupBreakBy, "pageSum", PrintPaperPreset, derivePrintableArea, PrintableArea, 打印, 分页, 页眉页脚, 页边距, 可用页宽, 套打, 打印预览, 格内图片]
 ---
 
 # createPrintPlugin 打印插件
 
-`infinitable`（plugins 层）导出 `createPrintPlugin(options)` 工厂（ureport2 双模式移植）：返回值同时是 `EnginePlugin`（可经构造 `plugins` / `table.use()` 注册；mount 为契约占位，注册与销毁均无表侧副作用）与运行时 handle——打印链路本身 headless（不接线表格任何挂点），`paginate`（分页纯函数零 DOM）、`buildDocumentHtml`（页面 HTML 构建：页眉页脚占位符求值 + 表格页 + 水印平铺）、`print`（隐藏 iframe 装载 → 调起打印）与 `openPreview`（DOM 预览薄壳）全部经 handle 方法达成，可脱离表格直接以 handle 形态消费。供数走 `PrintSource` 窄接口（普通对象字面量或宿主模型适配器均可）；配置走 `PrintConfig`（纸张/方向/边距/缩放/分页/重复表头/分组换页/页眉页脚/水印），方法调用可逐次覆盖插件 options 的基线 config。原散装函数（`paginate`/`printPages`/`openPrintPreview` 等，0.1.2 起不再导出）收敛为 handle 方法。
+`infinitable`（plugins 层）导出 `createPrintPlugin(options)` 工厂（ureport2 双模式移植）：返回值同时是 `EnginePlugin`（可经构造 `plugins` / `table.use()` 注册；mount 只记录挂载引擎，无表侧副作用）与运行时 handle——打印链路本身 headless（不接线表格任何挂点），`paginate`（分页纯函数零 DOM）、`buildDocumentHtml`（页面 HTML 构建：页眉页脚占位符求值 + 表格页 + 水印平铺）、`print`（隐藏 iframe 装载 → 调起打印）与 `openPreview`（DOM 预览薄壳）全部经 handle 方法达成，可脱离表格直接以 handle 形态消费。供数走协议 `GridReadView` 窄接口（0.4.0 起；`@infinitable/protocol` 契约、`infinitable` 主入口转出，成员签名见 `apis/engine-protocol.md`）：`options.source` 显式传入，或缺省取挂载引擎的 `capabilities.gridRead`，两者皆缺时 handle 方法 fail-fast 抛错（不静默产出空文档）。配置走 `PrintConfig`（纸张/方向/边距/缩放/分页/重复表头/分组换页/页眉页脚/水印），方法调用可逐次覆盖插件 options 的基线 config。原散装函数（`paginate`/`printPages`/`openPrintPreview` 等，0.1.2 起不再导出）收敛为 handle 方法。
 
 ## 快速上手
 
 ```ts
-import { createPrintPlugin, type PrintConfig, type PrintSource } from 'infinitable'
+import { createPrintPlugin, type GridReadView, type PrintConfig } from 'infinitable'
 
-// PrintSource 是宿主供数的窄接口：普通对象字面量即可装配（行高/列宽 px，96dpi）
-const source: PrintSource = {
+// GridReadView 是协议供数窄接口：普通对象字面量即可装配（行高/列宽 px，96dpi）
+const source: GridReadView = {
   name: '销售明细',
   rowCount: 20,
   colCount: 4,
-  rowHeight: () => 28,
-  colWidth: (col) => [120, 160, 140, 140][col] ?? 100,
-  merges: () => [{ startCol: 0, startRow: 0, endCol: 3, endRow: 0 }], // 首行合并作表头
-  cellValue: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
-  cellStyle: () => undefined,
-  displayValue: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
+  getRowHeight: () => 28,
+  getColWidth: (col) => [120, 160, 140, 140][col] ?? 100,
+  getMergeRanges: () => [{ startCol: 0, startRow: 0, endCol: 3, endRow: 0 }], // 首行合并作表头
+  getCellValue: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
+  getCellStyle: () => undefined,
+  getCellText: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
 }
 
 const print = createPrintPlugin({
@@ -42,37 +42,51 @@ const print = createPrintPlugin({
 await print.print() // 隐藏 iframe 装载并调起系统打印对话框
 ```
 
+打印引擎实例（`ListTable` / `SheetGrid` / `PivotGrid`）时可省略 `source`：插件注册到引擎后经其 `capabilities.gridRead` 缺省供数。
+
+```ts
+import { ListTable, createPrintPlugin } from 'infinitable'
+
+const container = document.querySelector<HTMLDivElement>('#grid')!
+const table = new ListTable({
+  width: 800,
+  height: 600,
+  columns: Array.from({ length: 8 }, (_, col) => ({ title: `列 ${col + 1}`, width: 100 })),
+  rowCount: 50,
+  hostOptions: { container },
+})
+
+const print = createPrintPlugin({ config: { paperSize: 'A4' } })
+table.use(print) // mount 记录挂载引擎；print() 经 table 的 capabilities.gridRead 供数
+await print.print()
+```
+
 ## API 签名
 
 ```ts
-// ---- 数据源 ----
+// ---- 数据源（协议契约 @infinitable/protocol，经 infinitable 主入口转出）----
 
-export interface PrintSource {
-  name: string
-  rowCount: number
-  colCount: number
+export interface GridReadView {
+  /** 可选视图名称（如工作表名）；缺省时页面标题回落取页眉配置里的纯文本段 */
+  readonly name?: string
+  readonly rowCount: number
+  readonly colCount: number
+  /** 可选底部冻结行数（缺省 0） */
+  readonly frozenBottomRowCount?: number
   /** 行高/列宽一律 px（96dpi，与引擎行列尺寸同口径） */
-  rowHeight(row: number): number
-  colWidth(col: number): number
-  merges(): readonly CellRange[]
+  getRowHeight(row: number): number
+  getColWidth(col: number): number
+  /** 有效显示文本（经取值管线；被合并覆盖的格取主格文本） */
+  getCellText(col: number, row: number): string
   /** 原始格值（分组换页按此判定，不受显示链影响） */
-  cellValue(col: number, row: number): unknown
-  cellStyle(col: number, row: number): CellStyle | undefined
-  displayValue(col: number, row: number): unknown
-  /** 可选格图通道：返回图源 URL/dataURL 的格输出 <img>（约束在格内，不出显示文本）；
-   *  空值回落显示文本；屏上对应引擎 resolveCellImage，同一数据源两口径 */
-  cellImage?: (col: number, row: number) => string | null | undefined
+  getCellValue(col: number, row: number): unknown
+  getCellStyle(col: number, row: number): CellStyle | undefined
+  /** 合并区集合：扁平区间形状（闭区间，start ≤ end） */
+  getMergeRanges(): readonly CellRange[]
+  /** 可选格图通道（0.4.0 起）：返回图源 URL/dataURL 的格输出 <img>（约束在格内，
+   *  不出显示文本）；空值回落 getCellText；屏上对应引擎 resolveCellImage，同一数据源两口径 */
+  getCellImage?(col: number, row: number): string | null | undefined
 }
-
-/**
- * 引擎供数适配（0.4.0 起）：装配协议导出读取面（EngineReadView）→ PrintSource。
- * 打印引擎实例（如 ListTable）时不再自写适配器；引擎未提供 read 面（透视/甘特等
- * 引擎按自身语义决定）时 fail-fast 抛错。name 为页面标题缺省源，缺省空串。
- */
-export function createEnginePrintSource(
-  engine: EngineAssembly,
-  options?: { name?: string },
-): PrintSource
 
 // ---- 配置 ----
 
@@ -149,8 +163,9 @@ export function derivePrintableArea(config: PrintConfig): PrintableArea
 // ---- 插件 ----
 
 export interface PrintPluginOptions {
-  /** 打印数据源（宿主/适配器供数的窄接口） */
-  source: PrintSource
+  /** 打印数据源（协议 GridReadView）；缺省时经挂载引擎 capabilities.gridRead 供数，
+   *  两者皆缺时 handle 方法抛错 */
+  source?: GridReadView
   /** 基线打印配置（方法调用未显式给 config 时回落到此；缺省字段走各模块缺省值） */
   config?: PrintConfig
   /** 打印钩子（未导出为独立类型；print 输出与预览内打印按钮共用；测试注入桩替换真实 print） */
@@ -189,7 +204,7 @@ export function createPrintPlugin(options: PrintPluginOptions): PrintPluginHandl
 
 `PrintConfig` 缺省值：`paperSize: 'A4'`、`orientation: 'portrait'`、`margin: 48px`（四边）、`scale: 'origin'`、`paging: 'fitpage'`、`headerRepeatRows: 0`、页眉页脚 section 存在即预留 32px 高（可显式覆盖）。
 
-占位符集：`{page}`/`{pageCount}`/`{date}`（yyyy-MM-dd）/`{time}`（HH:mm）/`{title}`（缺省取 `PrintSource.name`）与页级聚合 `{pageSum:COL}`/`{pageAvg:COL}`/`{pageMax:COL}`/`{pageMin:COL}`（COL 为 0 起列索引）；未识别占位符原样保留（宿主自定义文案不破坏）。聚合：sum 空集为 0，avg/max/min 空集为空串；格式化消除浮点累加尾差（0.1+0.2 → 0.3）。
+占位符集：`{page}`/`{pageCount}`/`{date}`（yyyy-MM-dd）/`{time}`（HH:mm）/`{title}`（缺省取 `GridReadView.name`；引擎供数且源无 `name` 时回落页眉配置里第一段不含 `{` 的纯文本）与页级聚合 `{pageSum:COL}`/`{pageAvg:COL}`/`{pageMax:COL}`/`{pageMin:COL}`（COL 为 0 起列索引）；未识别占位符原样保留（宿主自定义文案不破坏）。聚合：sum 空集为 0，avg/max/min 空集为空串；格式化消除浮点累加尾差（0.1+0.2 → 0.3）。
 
 ## 参数说明
 
@@ -197,7 +212,7 @@ export function createPrintPlugin(options: PrintPluginOptions): PrintPluginHandl
 
 | 参数 | 类型 | 默认 | 必填 | 约束 |
 | --- | --- | --- | :---: | --- |
-| `source` | `PrintSource` | — | 是 | 打印数据源；行高/列宽单位 px（96dpi） |
+| `source` | `GridReadView` | 挂载引擎 `capabilities.gridRead` | 否 | 显式 `source` 优先；缺省经挂载引擎供数；两者皆缺时 handle 方法抛 `打印插件无可供数源：显式给 options.source，或挂载提供 capabilities.gridRead 的引擎` |
 | `config` | `PrintConfig` | 各字段缺省值 | 否 | 基线配置；方法调用显式给 config 时逐次覆盖 |
 | `hooks` | `{ print?: (iframe) => void \| Promise<void> }` | `iframe.contentWindow.print()` | 否 | print 输出与预览内打印按钮共用的触发钩子 |
 
@@ -216,15 +231,15 @@ export function createPrintPlugin(options: PrintPluginOptions): PrintPluginHandl
 | `headerFooter` | `PrintHeaderFooterConfig` | 不预留 | 否 | section 存在即预留高度 |
 | `watermark` | `WatermarkTextConfig` | 不平铺 | 否 | 与水印插件同一配置模型；enabled 才平铺 |
 
-`PrintSource.rowHeight/colWidth` 单位 px（96dpi）；`cellValue` 是分组换页判定口径（显示变换不改变分组语义），`displayValue` 是页面渲染口径。
+`GridReadView.getRowHeight/getColWidth` 单位 px（96dpi）；`getCellValue` 是分组换页判定口径（显示变换不改变分组语义），`getCellText` 是页面渲染口径（返回 `string`）。
 
-`PrintSource.cellImage` 是可选格图通道（类型 `(col: number, row: number) => string | null | undefined`，缺省不提供）：返回图源 URL/dataURL 的格在打印页输出 `<img src="…">`（src 经属性转义，图经文档级 `.print-table img { max-width: 100%; max-height: 100%; object-fit: contain; }` 约束在格内，不改变列宽/行高栅格），命中格不再输出 `displayValue` 文本；未提供通道或返回 `null`/`undefined`/空串的格维持纯文本输出。一行用法：`cellImage: (col, row) => rows[row].signDataUrl ?? null`——屏上对应 `ListTableOptions.resolveCellImage`（media 层按图渲染），同一数据源两口径，签名图等图片字段屏上与打印一致呈现。
+`GridReadView.getCellImage` 是可选格图通道（0.4.0 起；类型 `(col: number, row: number) => string \| null \| undefined`，缺省不提供）：返回图源 URL/dataURL 的格在打印页输出 `<img src="…">`（src 经属性转义，图经文档级 `.print-table img { max-width: 100%; max-height: 100%; object-fit: contain; }` 约束在格内，不改变列宽/行高栅格），命中格不再输出 `getCellText` 文本；未提供通道或返回 `null`/`undefined`/空串的格维持纯文本输出。一行用法：`getCellImage: (col, row) => rows[row].signDataUrl ?? null`——屏上对应 `ListTableOptions.resolveCellImage`（media 层按图渲染），同一数据源两口径，签名图等图片字段屏上与打印一致呈现。引擎挂载供数时由引擎实现该通道（宿主自备 `GridReadView` 时自行实现）。
 
 `derivePrintableArea(config)` 参数即 `PrintConfig`（全字段可选，缺省口径同上表）；返回 `PrintableArea`：`pageWidth`/`pageHeight` 为纸张全宽/全高（px，@page 口径），`width` 为可用页宽（纸宽 − 左右边距，下限 0），`height` 为可用页高（纸高 − 上下边距 − 页眉高 − 页脚高，下限 0），`headerHeight`/`footerHeight` 为页眉/页脚预留高，`margin` 为归一化后的四边全量边距。`margin` 参数形态二选一：`number`（四边同距）或 `PrintMargin` 对象（未给的边回落缺省 48px）。
 
 ## 方法与事件
 
-`createPrintPlugin(options)` — 返回 `PrintPluginHandle`（name `'print'`，同时是 `EnginePlugin`；mount/unmount 无表侧副作用）：
+`createPrintPlugin(options)` — 返回 `PrintPluginHandle`（name `'print'`，同时是 `EnginePlugin`；mount 只记录挂载引擎供缺省取数，无表侧副作用）：
 
 - `paginate(config?): PrintPage[]` — 同步纯函数零 DOM：
   - fitpage：行高（× scale）累加至放不下即换页；重复表头行每页先占高；单行高超可用页高时该行独占一页按原样输出（不截断行）。
@@ -241,18 +256,18 @@ export function createPrintPlugin(options: PrintPluginOptions): PrintPluginHandl
 ### fitpage + 重复表头 + 页脚页码
 
 ```ts
-import { createPrintPlugin, type PrintConfig, type PrintSource } from 'infinitable'
+import { createPrintPlugin, type GridReadView, type PrintConfig } from 'infinitable'
 
-const source: PrintSource = {
+const source: GridReadView = {
   name: '月度报表',
   rowCount: 48,
   colCount: 4,
-  rowHeight: () => 28,
-  colWidth: (col) => [120, 160, 140, 140][col] ?? 100,
-  merges: () => [{ startCol: 0, startRow: 0, endCol: 3, endRow: 0 }], // 首行合并作表头
-  cellValue: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
-  cellStyle: () => undefined,
-  displayValue: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
+  getRowHeight: () => 28,
+  getColWidth: (col) => [120, 160, 140, 140][col] ?? 100,
+  getMergeRanges: () => [{ startCol: 0, startRow: 0, endCol: 3, endRow: 0 }], // 首行合并作表头
+  getCellValue: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
+  getCellStyle: () => undefined,
+  getCellText: (col, row) => (row === 0 ? '表头' : `${col}-${row}`),
 }
 
 const config: PrintConfig = {
@@ -273,18 +288,18 @@ await print.print() // 调起系统打印
 ### fixrows 套打 + 分组换页
 
 ```ts
-import { createPrintPlugin, type PrintSource } from 'infinitable'
+import { createPrintPlugin, type GridReadView } from 'infinitable'
 
-const source: PrintSource = {
+const source: GridReadView = {
   name: '套打凭证',
   rowCount: 100,
   colCount: 6,
-  rowHeight: () => 24,
-  colWidth: () => 100,
-  merges: () => [],
-  cellValue: (col, row) => (col === 0 ? `组${Math.floor(row / 20)}` : row * 6 + col),
-  cellStyle: () => undefined,
-  displayValue: (col, row) => String(col === 0 ? `组${Math.floor(row / 20)}` : row * 6 + col),
+  getRowHeight: () => 24,
+  getColWidth: () => 100,
+  getMergeRanges: () => [],
+  getCellValue: (col, row) => (col === 0 ? `组${Math.floor(row / 20)}` : row * 6 + col),
+  getCellStyle: () => undefined,
+  getCellText: (col, row) => String(col === 0 ? `组${Math.floor(row / 20)}` : row * 6 + col),
 }
 
 const print = createPrintPlugin({
@@ -299,6 +314,30 @@ const print = createPrintPlugin({
 
 console.log(print.paginate().map((page) => page.blankRows))
 // => 每页 20 数据行；组边界提前换页的页 blankRows > 0（补齐行栅格）
+```
+
+### 格内图片打印（getCellImage 通道）
+
+```ts
+import { createPrintPlugin, type GridReadView } from 'infinitable'
+
+// 签名图等格内静态图：命中格输出 <img>（约束在格内，不出显示文本），空值回落文本
+const rows: { sign?: string }[] = [{ sign: '/signs/a.png' }, {}]
+const source: GridReadView = {
+  name: '签核单',
+  rowCount: rows.length,
+  colCount: 2,
+  getRowHeight: () => 32,
+  getColWidth: () => 120,
+  getMergeRanges: () => [],
+  getCellValue: (col, row) => (col === 0 ? rows[row].sign ?? '' : `r${row}`),
+  getCellStyle: () => undefined,
+  getCellText: (col, row) => (col === 0 ? '' : `r${row}`),
+  getCellImage: (col, row) => (col === 0 ? rows[row].sign ?? null : null),
+}
+
+const print = createPrintPlugin({ source })
+await print.print() // 第 0 列第 0 行输出 <img src="/signs/a.png">，其余格输出文本
 ```
 
 ### 可用打印区域推导（参考线 / 分页预判）
@@ -323,44 +362,45 @@ console.log(area.margin) // => { top: 48, right: 48, bottom: 48, left: 64 }
 
 `paginate` 与 `openPreview` 内部用同一入口推导页面几何；宿主做打印参考线、自绘分页预判时复用 `derivePrintableArea`，与插件输出保持同一口径。
 
-### 预览弹层 + 打印钩子接管
+### 引擎挂载供数 + 预览弹层
 
 ```ts
-import { createPrintPlugin, type PrintConfig, type PrintSource } from 'infinitable'
+import { ListTable, createPrintPlugin } from 'infinitable'
 
-declare const source: PrintSource
-declare const config: PrintConfig
-
-const print = createPrintPlugin({
-  source,
-  hooks: {
-    // 测试注入桩（不弹系统对话框）：
-    print: (iframe) => {
-      console.log(iframe.srcdoc.length) // 文档 HTML 长度
-    },
-  },
+const container = document.querySelector<HTMLDivElement>('#grid')!
+const table = new ListTable({
+  width: 800,
+  height: 600,
+  columns: Array.from({ length: 8 }, (_, col) => ({ title: `列 ${col + 1}`, width: 100 })),
+  rowCount: 50,
+  hostOptions: { container },
 })
 
-const handle = print.openPreview(config)
+const print = createPrintPlugin({ config: { paperSize: 'A4' } })
+table.use(print) // 挂载后经 capabilities.gridRead 缺省供数
+
+const handle = print.openPreview() // 引擎数据分页预览
 document.querySelector<HTMLButtonElement>('#close-preview')!.addEventListener('click', () => {
   handle.close() // 幂等清理弹层
 })
 
-await print.print(config) // 桩接管打印触发
+await print.print() // 引擎供数打印
 ```
 
 ## 注意事项
 
 > [!WARNING]
 > - 0.1.2 起 print 散装函数（`paginate`/`buildPrintDocumentHtml`/`buildPrintPageHtml`/`evaluatePlaceholders`/`renderHeaderFooter`/`printPages`/`openPrintPreview` 与 `PrintPage`/`PrintHooks`/`PrintPreviewHandle` 等类型）不再导出：能力一律经 `createPrintPlugin` 的 handle 方法（`paginate`/`buildDocumentHtml`/`print`/`openPreview`）消费。
+> - 0.4.0 破坏性变更：供数接口由本插件自定义的 `PrintSource` 改为协议 `GridReadView`（`EngineReadView` 与 `PrintSource` 合一）；`createEnginePrintSource` 移除，改经 `options.source` 显式传 `GridReadView` 或挂载引擎 `capabilities.gridRead` 缺省供数。成员对应：`rowHeight`→`getRowHeight`、`colWidth`→`getColWidth`、`merges()`→`getMergeRanges()`、`cellValue`→`getCellValue`、`cellStyle`→`getCellStyle`、`displayValue`→`getCellText`（返回 `string`）、`cellImage`→`getCellImage`。
+> - `source` 缺省后二选一供数：显式 `options.source` 优先，否则挂载引擎 `capabilities.gridRead`；两者皆缺时 handle 方法抛 `打印插件无可供数源：显式给 options.source，或挂载提供 capabilities.gridRead 的引擎`（不静默产出空文档）。
 > - `print`/`openPreview` 触 DOM：无 DOM 环境（SSR/纯测试）直接抛错（报错原文仍以 `printPages`/`openPrintPreview` 函数名开头）——headless 场景消费 `handle.paginate`/`handle.buildDocumentHtml`。
 > - fixrows 模式 `fixRows` 缺省或 ≤ `headerRepeatRows` 抛错（配置错误快速失败），两个报错原文：`fixrows 分页必须配置 fixRows（每页总行数，含重复表头行）`、`fixRows（N）必须大于 headerRepeatRows（M）`。
 > - 行高/列宽单位是 px（96dpi），与引擎行列尺寸同口径；mm 纸张换算由内核处理，宿主不要二次换算。
-> - `groupBreakBy` 按 `cellValue`（原始值）判定分组，显示链（numFmt 等）不影响换页。
+> - `groupBreakBy` 按 `getCellValue`（原始值）判定分组，显示链（numFmt 等）不影响换页。
 > - 占位符求值对未识别的 `{...}` 原样保留——宿主自定义文案里的花括号不会被清空。
-> - `PrintSource` 是纯表格供数接口（值/样式/合并/行列几何/格内图）：浮动图与图表不进打印输出，格内静态图仅经可选 `cellImage` 通道输出 `<img>`（浮动图收数口随死代码清理整体删除——渲染口从未实现）。
-> - `derivePrintableArea`/`PrintableArea` 从 `@infinitable/plugins` 包公共面与 `infinitable` 主入口均可导入（本轮起主入口已转出）。它是 `paginate`/`openPreview` 页面几何的同一推导入口——宿主复用它做参考线/分页预判即可与打印输出同口径，禁止自行换算 mm→px 造成口径漂移。
-> - `@infinitable/sheet` 侧有 `PrintSource` 的结构化副本（`createSnapshotPrintSource` 产物）：字段与本篇 `PrintSource` 逐一对齐、两包不互相依赖，任一侧改字段必须同步另一侧。
+> - `GridReadView` 是纯表格供数接口（值/样式/合并/行列几何/格内图）：浮动图与图表不进打印输出，格内静态图仅经可选 `getCellImage` 通道输出 `<img>`（0.4.0 起，签名图等格内静态图此前只在屏幕上渲染、打印页输出纯文本，两口径已对齐）。
+> - `derivePrintableArea`/`PrintableArea` 从 `@infinitable/plugins` 包公共面与 `infinitable` 主入口均可导入。它是 `paginate`/`openPreview` 页面几何的同一推导入口——宿主复用它做参考线/分页预判即可与打印输出同口径，禁止自行换算 mm→px 造成口径漂移。
+> - `@infinitable/sheet` 的 `createSnapshotPrintSource` 产物即 `GridReadView`：快照供数直接喂给 `options.source`，与本插件同一接口，无需适配层。
 
 ## 常见问题
 
@@ -369,30 +409,41 @@ await print.print(config) // 桩接管打印触发
 原因：在 SSR/Node 环境调用了触 DOM 的输出方法（`handle.print` / `handle.openPreview`）。修复：headless 消费纯函数产物，浏览器环境再调 `print`。
 
 ```ts
-import { createPrintPlugin, type PrintConfig, type PrintSource } from 'infinitable'
+import { createPrintPlugin, type GridReadView, type PrintConfig } from 'infinitable'
 
-declare const source: PrintSource
+declare const source: GridReadView
 declare const config: PrintConfig
 const print = createPrintPlugin({ source })
 const pages = print.paginate(config) // headless：只算分页
 const html = print.buildDocumentHtml(config) // headless：只产 HTML（自行上传/内嵌）
 ```
 
-### fitrows 抛 `fixRows（1）必须大于 headerRepeatRows（1）`
+### 报错 `打印插件无可供数源：显式给 options.source，或挂载提供 capabilities.gridRead 的引擎`
+
+原因：未显式给 `options.source`，插件也未挂载到提供 `capabilities.gridRead` 的引擎（或挂载前就调用 handle 方法）。修复二选一：构造时显式传 `source`；或先 `table.use(print)` 挂载引擎再调用。
+
+```ts
+import { createPrintPlugin, type GridReadView } from 'infinitable'
+
+declare const engineSource: GridReadView
+const print = createPrintPlugin({ source: engineSource }) // 修复：显式供数
+const pages = print.paginate()
+```
+
+### fixrows 抛 `fixRows（1）必须大于 headerRepeatRows（1）`
 
 原因：每页总行数不大于重复表头行数，数据行配额为 0。修复：`fixRows` 至少为 `headerRepeatRows + 1`。
 
 ```ts
-import { createPrintPlugin, type PrintConfig } from 'infinitable'
-import type { PrintSource } from 'infinitable'
+import { createPrintPlugin, type GridReadView } from 'infinitable'
 
-declare const source: PrintSource
+declare const source: GridReadView
 const print = createPrintPlugin({
   source,
   config: {
     paging: 'fixrows',
     headerRepeatRows: 1,
     fixRows: 21, // 修复：21 > 1（每页 20 行数据）
-  } satisfies PrintConfig,
+  },
 })
 ```

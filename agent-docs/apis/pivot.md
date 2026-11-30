@@ -2,7 +2,7 @@
 title: "@infinitable/pivot 透视表引擎"
 description: infinitable 透视表能力（infinitable/pivot 子路径转出 @infinitable/pivot 白名单）：PivotGrid 领域引擎——行维度树多列树形布局（同组跨行合并、折叠组收敛为小计载体行）× 列维度多级表头（冻结行 + 合并区落地）× 度量交叉聚合（PivotModel 展平为引擎 TableModel 数据面）；维度/度量运行时勾选与改聚合结构原地落地不重建实例；双击数据格下钻明细记录；实现 EngineAssembly 装配协议面，水印/打印等协议插件跨引擎挂载。
 aliases: [pivot, 透视表, 交叉表, 数据透视, PivotGrid, PivotModel, 多级表头]
-keywords: [PivotGrid, PivotModel, PivotGridOptions, PivotDimension, PivotMeasure, PivotAggregator, PivotRecord, PivotRow, PivotColumn, PivotCellDrillEvent, setRowDimensions, setColumnDimensions, setMeasures, updateMeasure, toggleNode, getShowGrandTotal, setShowGrandTotal, expandAll, collapseAll, onCellDrill, getCellRecords, getVisibleRowCount, EngineAssembly, 维度, 度量, 聚合, 小计, 总计, 下钻, 折叠, 多级表头, 树形布局]
+keywords: [PivotGrid, PivotModel, PivotGridOptions, PivotDimension, PivotMeasure, PivotAggregator, PivotRecord, PivotRow, PivotColumn, PivotCellDrillEvent, setRowDimensions, setColumnDimensions, setMeasures, updateMeasure, toggleNode, getShowGrandTotal, setShowGrandTotal, expandAll, collapseAll, setMeasureFormatter, onCellDrill, getCellRecords, getVisibleRowCount, EngineAssembly, 维度, 度量, 聚合, 小计, 总计, 下钻, 折叠, 多级表头, 树形布局]
 ---
 
 # @infinitable/pivot 透视表引擎
@@ -126,6 +126,7 @@ export class PivotGrid implements EngineAssembly {
   setCollapsible(enabled: boolean): void // 关闭时既有折叠态清空，整树平铺
   expandAll(): void
   collapseAll(): void // 整树收拢到一级
+  setMeasureFormatter(formatter: ((measure: PivotMeasure, value: number) => string) | undefined): void // 自定义度量数值格式化器（0.4.0 起）：传 undefined 还原缺省千分位；只刷新当前可视聚合格
 
   // ---- 领域查询 ----
   getVisibleRowCount(): number // 可见数据行数（leaf + 折叠载体 + 总计，不含表头行）
@@ -144,18 +145,19 @@ export class PivotGrid implements EngineAssembly {
   onCellDrill(listener: (event: PivotCellDrillEvent) => void): () => void // 双击数据格下钻
   getTable(): TableEngine // 引擎协议面出口（调试/领域外操作的窄接口）
 
-  // ---- EngineAssembly 转发面（协议插件挂本引擎即生效） ----
+  // ---- EngineAssembly 转发面（协议插件挂本引擎即生效；0.4.0 协议形态） ----
   get host()
+  get width(): number
+  get height(): number
+  resize(width: number, height: number): void
   get rowCount(): number
   getCellValue(col: number, row: number): unknown
-  updateCell(col: number, row: number, value: unknown): void
-  onCellChange(listener: (change: CellChangeEvent) => void): () => void
   getTheme()
   updateTheme(override: ThemeOverride): void
-  setUnderlayPainter(painter: UnderlayPainter | null): void
-  setOverlayPainter(painter: OverlayPainter | null): void
-  use(plugin: EnginePlugin): void
-  get read(): EngineReadView
+  registerPainter(registration: PainterRegistration): () => void // 返回注销函数
+  use(plugin: EnginePlugin): () => void // 返回卸载函数
+  unuse(plugin: EnginePlugin | string): void
+  get read(): GridReadView // 导出读取面便捷出口（转发 table.read；打印插件等导出类消费）
   destroy(): void // 幂等
 }
 
@@ -296,7 +298,8 @@ pivot.updateTheme({}) // 主题与 painter 槽位同经协议面操作
 > - 只读引擎：交叉格为聚合值，编辑面整体关闭（`resolveEditable` 恒 false）、引擎交互选区关闭（`interactiveSelection: false`）——无编辑器/拖选/键盘移动/填充柄能力。
 > - 容器 `position` 必须非 static：四层 canvas 绝对定位叠放其内（同 `ListTable` 口径）。
 > - 鼠标滚轮由本引擎内置接线（非 `ListTable` 的宿主自接口径），无需宿主再挂 `wheel` 监听。
-> - 聚合口径：`count` 忽略 `field` 记记录数；`sum`/`avg`/`min`/`max` 只聚合有限数值（非有限数跳过）；空集 `count`/`sum` 为 0，`avg`/`min`/`max` 无值（显示层出空）。
+> - 聚合口径：`count` 忽略 `field` 记记录数；`sum`/`avg`/`min`/`max` 只聚合有限数值（非有限数跳过）；空集 `count`/`sum` 为 0，`avg`/`min`/`max` 无值（显示层出空）。`sum`/`avg` 按十进制精确累加（安全整型范围内直接相加，含小数或大数走 `@cat-kit/core` 的 `$n`，`0.1 + 0.2` 得 `0.3`）。
+> - 聚合值缺省显示为千分位 + 真实有效小数（显式 `en-US` locale 跨环境确定，非有限数出空）；`setMeasureFormatter` 可按度量自定义格式（0.4.0 起），传 `undefined` 还原缺省。
 > - 维度值空值（`null`/`undefined`/空串/非标量）归 `(空)` 组；维度值与列头序均为码点比较（不走 `localeCompare`），跨环境确定。
 > - 勾选序列去重且按调用方顺序生效（不回池序）；`setRowDimensions`/`setMeasures` 至少一项有效，空序列整体忽略。
 > - 结构变化（行/列维度序列、度量序列、度量聚合、总计行开关 `setShowGrandTotal`、折叠态）全部原地落地：引擎行列数、冻结带、合并区、列宽经 `batchUpdate` 收敛单次失效提交，不重建实例、不丢滚动位置语义之外的引擎状态；其中 `setShowGrandTotal(enabled)` 仅重算视图物化与合并区（零记录扫描），保留用户列宽与既有折叠态。

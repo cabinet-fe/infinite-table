@@ -306,7 +306,7 @@ const table = new ListTable({
 > - 主题 `borderColor` 投影为每格右/下 1px 默认网格边（收入本格）；显式 `border.right/bottom` 整边替换网格边，显式边与相邻格共享边的裁决规则：显式边恒胜网格派生边。
 > - `CellBorderEdge.grid` 是引擎内部标记，宿主设置样式时禁止自填 `grid: true`。
 > - 内建滚动条样式全部走 interaction token（0.1.2 起）：滑块三态色 `scrollbarThumb`/`scrollbarThumbHover`/`scrollbarThumbActive`（取档：拖拽激活 > hover > 默认）、圆角 `scrollbarRadius`（钳到厚度一半成胶囊形）、条带厚度 `scrollbarSize`、内缩 `scrollbarMargin`/`scrollbarMarginHover`（hover/拖拽收窄内缩即视觉变粗）、`'scrolling'` 档静止隐藏延时 `scrollbarHideDelay`；token 只影响绘制观感，不影响命中与拖拽行程换算。显示策略经 `ListTableOptions.scrollbar` 配置（见 `apis/list-table.md`）。
-> - `underlayBackgroundColor` 是数据区底色（格背景之下）；做「内容之下衬底水印」时 ground 层内容会被 body 不透明底色遮挡，须把 body/underlay 配透明色，或改用顶层 `setOverlayPainter`。
+> - `underlayBackgroundColor` 是数据区底色（格背景之下）；做「内容之下衬底水印」时 ground 层内容会被 body 不透明底色遮挡，须把 body/underlay 配透明色，或改用 `registerPainter({ slot: 'overlay', … })` 顶层注册（0.4.0 起）。
 > - 表头分区（header/rowHeader/corner）的 `textOverflow` 缺省由表侧兜底 ellipsis；数据格缺省是 Excel 式溢出到右侧空格，两者行为不同。
 > - `updateTheme` 后 rowHeight/headerHeight 等几何 token 的已生效值不重算；要改运行时几何用 `setRowHeight`/`setColWidth`/`resize`。
 

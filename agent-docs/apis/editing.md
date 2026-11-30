@@ -2,7 +2,7 @@
 title: EditorRegistry 编辑器注册表与编辑会话
 description: infinitable 编辑体系：EditorRegistry 编辑器注册表与格级路由（registerEditor/resolveEditor）、可编三级判定（editor 声明 ∧ 格级 editable ∧ 有回写目标）、table.startEdit/commitEdit/cancelEdit 编辑会话、editorMultiline/editorMaxLength 字符上限、editorInsideBorder 编辑浮层边框内缩、onEditStart/onEditEnd 事件与编辑浮层跟随行为（Enter 提交下移/Tab 右移/Esc 取消）。
 aliases: [Editor, 编辑器, 编辑, EditManager, TextEditor, createTextEditor, 单元格编辑]
-keywords: [EditorRegistry, registerEditor, resolveEditor, startEdit, commitEdit, cancelEdit, isEditing, editPickMode, editorMultiline, editorMaxLength, editorInsideBorder, resolveEditable, editCellOnEnter, onEditStart, onEditEnd, 编辑, 双击编辑, 单元格编辑, 编辑器注册, 编辑浮层内缩, 提交, 取消]
+keywords: [EditorRegistry, CellEditor, CellEditorSession, registerEditor, resolveEditor, startEdit, commitEdit, cancelEdit, isEditing, editPickMode, editorMultiline, editorMaxLength, editorInsideBorder, resolveEditable, editCellOnEnter, onEditStart, onEditEnd, 编辑, 双击编辑, 单元格编辑, 编辑器注册, 编辑浮层内缩, 提交, 取消]
 ---
 
 # EditorRegistry 编辑器注册表与编辑会话
@@ -53,8 +53,8 @@ export class EditorRegistry {
    *              未导出为独立类型，签名 `(col: number, row: number) => string | undefined`
    */
   constructor(route?: (col: number, row: number) => string | undefined)
-  /** 注册编辑器（editor 形态 `{ readonly name?: string }`，未导出为独立类型） */
-  registerEditor(name: string, editor: { readonly name?: string }): void
+  /** 注册编辑器（0.4.0 起契约类型 `CellEditor` 转出：`{ name?, open?(session), close?() }`） */
+  registerEditor(name: string, editor: CellEditor): void
   /** 路由名先走 route hook，回退列定义 editor；未注册的名字解析为 undefined */
   resolveEditor(
     columns: readonly ColumnDefine[],

@@ -1,13 +1,13 @@
 ---
 title: "@infinitable/sheet 电子表格核心"
-description: infinitable 电子表格能力（infinitable/sheet 子路径转出 @infinitable/sheet 全量）：Sheet 单表模型（值/公式/样式/合并/冻结/浮动图/嵌入图/超链接/元数据，写操作一律经命令系统可撤销）、Workbook 多表簿（共享公式引擎跨表联动）、SheetGrid 画布装配适配层，以及 xlsx/csv 导入导出、快照持久化（内容包围盒裁剪、快照行插删、快照打印供数适配）、填充生成与查找。
+description: infinitable 电子表格能力（infinitable/sheet 子路径转出 @infinitable/sheet 全量，xlsx/csv 导入导出另经 infinitable/sheet/io 子路径）：Sheet 单表模型（值/公式/样式/合并/冻结/浮动图/嵌入图/超链接/元数据，写操作一律经命令系统可撤销）、Workbook 多表簿（共享公式引擎跨表联动）、SheetGrid 画布装配适配层，以及 xlsx/csv 导入导出、快照持久化（内容包围盒裁剪、快照行插删、快照打印供数适配）、填充生成与查找。
 aliases: [sheet, 电子表格, Sheet 模型, Workbook, SheetGrid, 工作簿, 表格模型]
-keywords: [Sheet, Workbook, SheetGrid, FormulaEngine, setCellValue, setCellFormula, setCellStyle, mergeCells, setFrozen, snapshot, restore, undo, redo, importXlsx, exportWorkbookXlsx, importCsv, exportSheetCsv, generateFill, setCellLink, setCellImage, registerFunction, recalcAllFormulas, SHEET_DEFAULT_ROW_HEIGHT, SHEET_DEFAULT_COL_WIDTH, formatByNumFmt, sheetStyleToEngineStyle, snapshotContentBounds, clampSnapshotToBounds, insertSnapshotRows, deleteSnapshotRows, createSnapshotPrintSource, ContentBounds, 自定义公式, 合并单元格, 冻结, 撤销, 快照, 内容包围盒, 打印供数, 电子表格, xlsx 导入导出]
+keywords: [Sheet, Workbook, SheetGrid, FormulaEngine, setCellValue, setCellFormula, setCellStyle, mergeCells, setFrozen, snapshot, restore, undo, redo, importXlsx, exportWorkbookXlsx, importCsv, exportSheetCsv, addressKey, SheetRange, generateFill, setCellLink, setCellImage, registerFunction, recalcAllFormulas, SHEET_DEFAULT_ROW_HEIGHT, SHEET_DEFAULT_COL_WIDTH, formatByNumFmt, sheetStyleToEngineStyle, snapshotContentBounds, clampSnapshotToBounds, insertSnapshotRows, deleteSnapshotRows, createSnapshotPrintSource, ContentBounds, 自定义公式, 合并单元格, 冻结, 撤销, 快照, 内容包围盒, 打印供数, 电子表格, xlsx 导入导出]
 ---
 
 # @infinitable/sheet 电子表格核心
 
-`infinitable` 的 `./sheet` 子路径显式转出 `@infinitable/sheet` 全部公共 API，按域分四块：**模型**（`Sheet` 单表 + `Workbook` 多表簿 + `FormulaEngine` 公式门面 + 地址/存储/样式/合并/选区/图片工具）、**命令**（`HistoryManager` 撤销栈与 17 个 `XxxCommand` 可注册命令族）、**IO**（xlsx/csv 导入导出与快照替换）、**装配**（`SheetGrid`：Sheet 模型 ↔ 引擎 `ListTable` 适配层）。原 plugins 层的 sheet 插件族（`createSheetPlugin`）已整体删除——电子表格能力一律经本子路径的模型与函数消费。需要无 UI 数据面用 `Sheet`/`Workbook`；需要画布渲染与交互用 `SheetGrid` 装配。
+`infinitable` 的 `./sheet` 子路径显式转出 `@infinitable/sheet` 全部公共 API，按域分四块：**模型**（`Sheet` 单表 + `Workbook` 多表簿 + `FormulaEngine` 公式门面 + 地址/存储/样式/合并/选区/图片工具）、**命令**（`HistoryManager` 撤销栈与 17 个 `XxxCommand` 可注册命令族）、**装配**（`SheetGrid`：Sheet 模型 ↔ 引擎 `ListTable` 适配层）、**快照级版面**（内容包围盒、快照行插删、打印供数适配）。XLSX / CSV 导入导出与快照替换自 0.4.0 起拆到独立子路径 `infinitable/sheet/io`（只用 Sheet/Workbook/SheetGrid 的宿主不再加载 XLSX 解析库）。原 plugins 层的 sheet 插件族（`createSheetPlugin`）已整体删除——电子表格能力一律经本子路径的模型与函数消费。需要无 UI 数据面用 `Sheet`/`Workbook`；需要画布渲染与交互用 `SheetGrid` 装配。
 
 ## 快速上手
 
@@ -29,12 +29,12 @@ const grid = new SheetGrid({ container, sheet, width: 720, height: 400 })
 
 sheet.setCellValue({ row: 1, col: 0 }, 42)
 console.log(sheet.undo()) // => true（写操作经命令系统，可撤销）
-grid.release() // 宿主收尾销毁
+grid.destroy() // 宿主收尾销毁（幂等）
 ```
 
 ## API 签名
 
-坐标统一用 0 基 `CellAddress`（`{ row, col }`）与 `CellRange`（`{ start, end }` 闭区间）；单元格数据 `CellData`（`v` 原始值 / `t` 类型 / `f` 公式原文不带 '=' / `s` 样式池引用），值类型 `CellValue = string | number | boolean | null`。
+坐标统一用 0 基 `CellAddress`（`{ row, col }`）与 `SheetRange`（`{ start, end }` 闭区间；0.4.0 起由 `CellRange` 消歧改名）；单元格数据 `CellData`（`v` 原始值 / `t` 类型 / `f` 公式原文不带 '=' / `s` 样式池引用），值类型 `CellValue = string | number | boolean | null`。0.4.0 起本子路径样式与选区类型消歧改名：`CellStyle` → `SheetCellStyle`、`CellStylePatch` → `SheetCellStylePatch`、`SelectionState` → `SheetSelectionState`（与主入口同名类型区分）。
 
 ```ts
 export class Sheet {
@@ -61,22 +61,22 @@ export class Sheet {
   setCells(items: SetCellValueItem[]): void // 批量写入 = 一个 undo 单元
 
   // ---- 样式（全部经命令，可撤销）----
-  setCellStyle(range: CellRange, partial: CellStylePatch): void // 部分合并语义（只给 fill 不动 border）
+  setCellStyle(range: SheetRange, partial: SheetCellStylePatch): void // 部分合并语义（只给 fill 不动 border）
   setCellStyles(items: SetCellStyleItem[]): void
-  clearCellStyle(range: CellRange): void
-  getCellStyle(addr: CellAddress): CellStyle | undefined
-  getEffectiveStyle(addr: CellAddress): CellStyle | undefined // 列 → 行 → 格字段级叠加
-  setRowStyle(row: number, partial: CellStylePatch): void // 行/列默认样式
-  setColStyle(col: number, partial: CellStylePatch): void
-  getRowStyle(row: number): CellStyle | undefined
-  getColStyle(col: number): CellStyle | undefined
+  clearCellStyle(range: SheetRange): void
+  getCellStyle(addr: CellAddress): SheetCellStyle | undefined
+  getEffectiveStyle(addr: CellAddress): SheetCellStyle | undefined // 列 → 行 → 格字段级叠加
+  setRowStyle(row: number, partial: SheetCellStylePatch): void // 行/列默认样式
+  setColStyle(col: number, partial: SheetCellStylePatch): void
+  getRowStyle(row: number): SheetCellStyle | undefined
+  getColStyle(col: number): SheetCellStyle | undefined
   clearRowStyle(row: number): void
   clearColStyle(col: number): void
 
   // ---- 合并与冻结 ----
-  mergeCells(range: CellRange): CellRange // 最终生效区域（相交取包围盒）；仅保留首个有值格
-  mergeCellsBatch(ranges: CellRange[]): void // 批量合并 = 一个 undo 单元
-  unmergeCells(range: CellRange): void
+  mergeCells(range: SheetRange): SheetRange // 最终生效区域（相交取包围盒）；仅保留首个有值格
+  mergeCellsBatch(ranges: SheetRange[]): void // 批量合并 = 一个 undo 单元
+  unmergeCells(range: SheetRange): void
   getCellInfo(addr: CellAddress): CellInfo // normal | anchor | covered
   get frozen(): FrozenState // { rows, cols }
   setFrozen(rows: number, cols: number): void // 不进 undo
@@ -114,7 +114,7 @@ export class Sheet {
   getCellLink(addr: CellAddress): CellLinkPayload | undefined
   clearCellLink(addr: CellAddress): void
   setCellReadonly(addr: CellAddress, readonly?: boolean): void // 编辑拦截在 SheetGrid 层
-  setRangeReadonly(range: CellRange, readonly?: boolean): void
+  setRangeReadonly(range: SheetRange, readonly?: boolean): void
   isCellReadonly(addr: CellAddress): boolean
   setCellMeta(addr: CellAddress, namespace: string, payload: unknown): void
   getCellMeta<T = unknown>(addr: CellAddress, namespace: string): T | undefined
@@ -130,9 +130,9 @@ export class Sheet {
   rollback(): void
 
   // ---- 选区与快照 ----
-  getSelection(): SelectionState // { activeCell, ranges }
+  getSelection(): SheetSelectionState // { activeCell, ranges }
   selectCell(addr: CellAddress): void
-  selectRange(range: CellRange, active?: CellAddress): void
+  selectRange(range: SheetRange, active?: CellAddress): void
   snapshot(): SheetSnapshot // 全量快照（序列化持久化用）
   restore(snapshot: SheetSnapshot): void // 全量灌回（替换语义；冻结变化发 frozen-change）
 
@@ -186,10 +186,10 @@ export class FormulaEngine {
 ```ts
 /** 由源选区 + 扩展选区 + 方向算出需填充的目标区（无新增区域返回 null） */
 export function computeFillTargetRange(
-  source: CellRange,
+  source: SheetRange,
   direction: FillDirection,
-  expanded: CellRange,
-): CellRange | null
+  expanded: SheetRange,
+): SheetRange | null
 
 /** 生成填充写入项：非数字 tile 复制、数字/日期等差延续、公式相对引用位移 */
 export function generateFill(options: GenerateFillOptions): SetCellValueItem[]
@@ -202,7 +202,8 @@ export function findPrev(sheet: Sheet, query: string, from: CellAddress, options
 export function findNextFrom(matches: FindMatch[], from: CellAddress): FindMatch | null
 export function findPrevFrom(matches: FindMatch[], from: CellAddress): FindMatch | null
 
-// ---- IO（xlsx/csv；内部消费 hucre 引擎，随包依赖无需自装）----
+// ---- IO（xlsx/csv；内部消费 hucre 引擎，随包依赖无需自装。
+//      0.4.0 起经 ./sheet/io 子路径转出：import { importXlsx } from 'infinitable/sheet/io'）----
 export async function importXlsx(
   buffer: ArrayBuffer | Uint8Array,
   onProgress?: (done: number, total: number) => void,
@@ -221,10 +222,10 @@ export function replaceWorkbookWithSnapshots(
 export const SHEET_DEFAULT_ROW_HEIGHT = 28 // 内置缺省行高（px；模型未声明 defaultRowHeight 时的回落值）
 export const SHEET_DEFAULT_COL_WIDTH = 80 // 内置缺省列宽（px）
 export function formatByNumFmt(value: number, fmt: NumFmt): string // numFmt 数字显示文本（date/thousands/cnUpper/fixed(digits)）
-export function sheetStyleToEngineStyle(style: CellStyle | undefined): CellStyle | null // sheet 样式 → 引擎样式纯映射（入参为本子路径 CellStyle，返回 grid 词汇 CellStyle；font pt→px、thin/medium/thick 归并 solid；空样式 → null 沿用主题分区 token）
+export function sheetStyleToEngineStyle(style: SheetCellStyle | undefined): CellStyle | null // sheet 样式 → 引擎样式纯映射（入参为本子路径 SheetCellStyle，返回 grid 词汇 CellStyle；font pt→px、thin/medium/thick 归并 solid；空样式 → null 沿用主题分区 token）
 ```
 
-快照级纯变换与打印供数（自 print-form-designer app 下沉）：一组只看 `SheetSnapshot` 与数据块序列的纯变换，不碰模型实例、不进 undo、不发事件。本组符号只在 `@infinitable/sheet` 包公共面，未经 `infinitable/sheet` 子路径转出——仓内分层引用从 `@infinitable/sheet` 导入。
+快照级纯变换与打印供数（自 print-form-designer app 下沉）：一组只看 `SheetSnapshot` 与数据块序列的纯变换，不碰模型实例、不进 undo、不发事件。本组符号经 `infinitable/sheet` 子路径转出（0.4.0 起）；仓内分层引用也可从 `@infinitable/sheet` 直接导入。
 
 ```ts
 /** 内容包围盒（行/列数，等价于最大下标 + 1） */
@@ -262,45 +263,17 @@ export function insertSnapshotRows(snapshot: SheetSnapshot, at: number, count: n
 export function deleteSnapshotRows(snapshot: SheetSnapshot, at: number, count: number): SheetSnapshot
 
 /**
- * 打印数据源（sheet 侧结构化类型）：字段形状与 @infinitable/plugins 的 PrintSource
- * 逐字段对齐——sheet 不依赖 plugins（依赖方向只允许 plugins → 各引擎包），宿主把
- * createSnapshotPrintSource 产物直接喂给 plugins 打印内核靠结构化兼容，不需要适配层。
- * 两包任一侧改字段必须同步另一侧（双侧互指）。单位约定：行高/列宽一律 px（96dpi）。
+ * 数据态快照 → 打印数据源（返回协议 GridReadView，成员签名见 apis/engine-protocol.md）：
+ * 快照还原进只读 Sheet 模型（'print-data' 实例仅作读取载体，不接视图、不进任何
+ * undo/事件链）后逐项映射——rowCount/colCount 取模型 rows/cols；getRowHeight/getColWidth
+ * 未自定义依次回落模型 defaultRowHeight/defaultColWidth 与内置缺省 28px/80px（与屏上
+ * 同口径）；getMergeRanges 由模型区间映射为扁平区间形状（{ startRow, startCol, endRow,
+ * endCol }，不是本子路径 { start, end } 嵌套形）；getCellValue 取存储原始值；getCellStyle
+ * 取有效样式投影（列 → 行 → 格三层叠加 + 合并锚点解析，经 sheetStyleToEngineStyle）；
+ * getCellText 走 numFmt 显示链（公式格取计算缓存；数字且格上有 numFmt 时经 formatByNumFmt
+ * 格式化）。可选的 getCellImage 通道不产出（快照无格图数据源）。
  */
-export interface PrintSource {
-  /** 表名（页面标题缺省源） */
-  name: string
-  /** 数据行数（含重复表头行在内的全表行数） */
-  rowCount: number
-  /** 数据列数 */
-  colCount: number
-  /** 行高读取（px） */
-  rowHeight(row: number): number
-  /** 列宽读取（px） */
-  colWidth(col: number): number
-  /** 合并单元格区域列表：扁平区间形状（{ startRow, startCol, endRow, endCol }，grid 词汇
-   *  CellRange——不是本子路径 { start, end } 嵌套形） */
-  merges(): readonly CellRange[]
-  /** 原始格值（分组换页按此判定分组语义，不受显示链影响） */
-  cellValue(col: number, row: number): unknown
-  /** 有效格样式（引擎词汇 CellStyle，无样式返回 undefined） */
-  cellStyle(col: number, row: number): CellStyle | undefined
-  /** 显示值（经显示链产出展示形态） */
-  displayValue(col: number, row: number): unknown
-  /** 可选格图通道（本模块不产出，字段保留保证形状对齐） */
-  cellImage?: (col: number, row: number) => string | null | undefined
-}
-
-/**
- * 数据态快照 → 打印数据源：快照还原进只读 Sheet 模型（'print-data' 实例仅作读取载体，
- * 不接视图、不进任何 undo/事件链）后逐项映射——行列数取模型 rows/cols；行高列宽未自定义
- * 依次回落模型 defaultRowHeight/defaultColWidth 与内置缺省 28px/80px（与屏上同口径）；
- * merges 由模型区间映射为扁平区间形状；cellValue 取存储原始值；cellStyle 取有效样式投影
- * （列 → 行 → 格三层叠加 + 合并锚点解析，经 sheetStyleToEngineStyle）；displayValue 走
- * numFmt 显示链（公式格取计算缓存；数字且格上有 numFmt 时经 formatByNumFmt 格式化）。
- * cellImage 通道不产出（快照无格图数据源）。
- */
-export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string): PrintSource
+export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string): GridReadView
 ```
 
 行平移语义口径（有意分叉，勿顺手统一）：`insertSnapshotRows`/`deleteSnapshotRows` 是**快照级静默变换**——cells 的值/公式原文/样式引用、meta、merges、rowHeights、rowStyles 随行平移（colWidths/colStyles/styles 池不动），但**不平移公式引用**：公式格里的引用文本（如 `=A1`）不改写，平移后引用文本与引用目标错位（仍指向原坐标，不是随行移动的目标）。它与 `Sheet.insertRows`/`deleteRows` 的**命令级变换**语义不同：后者除数据/合并/行高平移外还平移全表公式引用文本（被删区间引用记 `#REF!`），并维护依赖图与 undo 历史。合并区首尾行独立映射，映射后区间坍缩（起点越过终点）或一端落进删除区间视为整条丢弃，另一端存活的部分跨越随存活行收缩。
@@ -333,7 +306,7 @@ export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string)
 | 字段 | 类型 | 缺省序列化 | 说明 |
 | --- | --- | --- | --- |
 | `cells` / `styles` | `CellSnapshotItem[]` / `CellStyle[]` | 必有 | 格数据与样式池 |
-| `merges` / `frozen` / `rows` / `cols` | `CellRange[]` / `FrozenState` / `number` | 必有 | 合并、冻结、尺寸（0 = 未声明） |
+| `merges` / `frozen` / `rows` / `cols` | `SheetRange[]` / `FrozenState` / `number` | 必有 | 合并、冻结、尺寸（0 = 未声明） |
 | `rowHeights` / `colWidths` | `[number, number][]` | 未设置时省略 | 自定义行列尺寸（px） |
 | `rowStyles` / `colStyles` | `[number, StyleId][]` | 未设置时省略 | 行/列默认样式（引用 styles 池） |
 | `images` / `meta` | `SheetImage[]` / `CellMetaSnapshotItem[]` | 为空时省略 | 浮动图与 Cell Meta 侧车 |
@@ -341,7 +314,7 @@ export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string)
 
 `SheetReplaceItem`（`replaceWorkbookWithSnapshots` 条目）：`{ name, snapshot, rowHeights?, colWidths?, defaultRowHeight?, defaultColWidth? }`——行高列宽与默认行列尺寸不进 `restore` 内容替换，随条目单独传输。
 
-快照级纯变换组（参数全部必填，无默认值）：`snapshotContentBounds` 的 `regions` 元素为数据块矩形 `{ startRow, endRow, startCol, endCol }`（左上 → 右下含端点；结构子集，宿主数据块类型多出的字段不参与计数）。sheet 侧 `PrintSource`（`createSnapshotPrintSource` 返回）：`merges()` 返回扁平区间形状 `{ startRow, startCol, endRow, endCol }`（grid 词汇 CellRange，不是本子路径 `{ start, end }` 嵌套形）；`cellStyle` 返回引擎词汇 CellStyle（`sheetStyleToEngineStyle` 投影产物，不是 styles 池 id）；行高/列宽单位 px（96dpi）。
+快照级纯变换组（参数全部必填，无默认值）：`snapshotContentBounds` 的 `regions` 元素为数据块矩形 `{ startRow, endRow, startCol, endCol }`（左上 → 右下含端点；结构子集，宿主数据块类型多出的字段不参与计数）。`createSnapshotPrintSource` 返回协议 `GridReadView`：`getMergeRanges()` 返回扁平区间形状 `{ startRow, startCol, endRow, endCol }`（不是本子路径 `{ start, end }` 嵌套形）；`getCellStyle` 返回引擎词汇 CellStyle（`sheetStyleToEngineStyle` 投影产物，不是 styles 池 id）；行高/列宽单位 px（96dpi）。
 
 ## 方法与事件
 
@@ -351,7 +324,7 @@ export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string)
 | --- | --- | --- |
 | `cell-change` | `{ addr }` | 单格数据变化（含清除） |
 | `merge-change` | `{ range }` | 合并/取消合并 |
-| `selection-change` | `SelectionState` | 选区变化 |
+| `selection-change` | `SheetSelectionState` | 选区变化 |
 | `history-change` | `HistoryState` | 撤销栈变化（工具栏置灰） |
 | `frozen-change` | `FrozenState` | 冻结变化（不进 undo） |
 | `structure-change` | `StructureChange` | 行列插入/删除（宿主须重建 SheetGrid 实例） |
@@ -373,7 +346,7 @@ export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string)
 - `setVisible(on: boolean)` — LRU 可见性：隐藏只置脏；激活时一次性全量同步（多 tab 复用单实例用）。
 - `applyAxisSizes(axis, indexes)` — 模型尺寸覆盖即时落到引擎（右键菜单数值项写入路径）。
 - `setCellLink` / `getCellLink` / `clearCellLink` / `insertCellImage` / `removeCellImage` — 透传模型命令通道。
-- `release()` — 销毁：拆线 + 引擎表销毁；`release` 后全部方法为空操作。
+- `destroy()` — 销毁（幂等）：拆线 + 引擎表销毁；`destroy` 后全部方法为空操作（0.4.0 起由 `release()` 更名）。
 
 内建交互：容器聚焦后 Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做（走模型命令栈）、Ctrl+A 全选、Delete 删除选中浮动图；只读态撤销重做与删除关闭。滚轮接线在引擎消费滚动时才 `preventDefault`（轴余量为 0 放行冒泡）；`scrollbar.mode: 'native'` 时整体让位给原生滚动容器。
 
@@ -404,16 +377,17 @@ console.log(restored.getDisplayValue({ row: 4, col: 0 })) // => 30（公式计�
 ### xlsx 导入导出与 CSV
 
 ```ts
+import { Sheet } from 'infinitable/sheet'
 import {
-  Sheet,
   exportWorkbookXlsx,
   exportSheetCsv,
   importCsv,
   importXlsx,
-} from 'infinitable/sheet'
+} from 'infinitable/sheet/io'
 
 // 导入：xlsx 字节 → 新工作簿（每个 sheet 的写入 = 其自身历史栈上的单 undo 单元）
-const buffer = await file.arrayBuffer() // <input type="file"> 读入的 .xlsx
+const input = document.querySelector<HTMLInputElement>('#file')! // <input type="file" accept=".xlsx">
+const buffer = await input.files![0]!.arrayBuffer()
 const workbook = await importXlsx(buffer)
 console.log(workbook.sheetCount) // => 文件内 sheet 数
 
@@ -519,12 +493,12 @@ console.log(expanded.cells) // => 原第 1 行内容整体移到第 2 行
 const tight = clampSnapshotToBounds(expanded, snapshotContentBounds(expanded, []))
 console.log(tight.rows, tight.cols) // => 3, 3（模板 JSON 行列数 = 内容尺寸，round-trip 幂等）
 
-// 打印供数：快照 → PrintSource，结构与 @infinitable/plugins 的 PrintSource 逐字段对齐，
-// 可直接喂给 plugins 打印内核（结构化兼容，无适配层）
+// 打印供数：快照 → GridReadView（协议导出读取面），可直接喂给 print 插件
+// （options.source 显式传入，或缺省经挂载引擎 capabilities.gridRead 供数）
 const source = createSnapshotPrintSource(tight, '月度报表')
 console.log(source.rowCount, source.colCount) // => 3, 3
-console.log(source.rowHeight(0)) // => 28（未自定义行高回落内置缺省 SHEET_DEFAULT_ROW_HEIGHT）
-console.log(source.displayValue(0, 0)) // => '合计'
+console.log(source.getRowHeight(0)) // => 28（未自定义行高回落内置缺省 SHEET_DEFAULT_ROW_HEIGHT）
+console.log(source.getCellText(0, 0)) // => '合计'
 ```
 
 ## 注意事项
@@ -540,10 +514,9 @@ console.log(source.displayValue(0, 0)) // => '合计'
 > - `SheetGrid` 的 `theme`/`scrollbar`/`editorInsideBorder`/`openCellLinkOnClick` 均为引擎 `ListTable` 同形透传：主题以内置 `SHEET_GRID_THEME` 为底经 `extendsTheme` 深覆盖；`mode: 'native'` 原生滚动条档下内建滚轮接线自动让位（引擎 `table.usesNativeScrollbar` 判定）。
 > - 默认行列尺寸：`sheet.setDefaultRowHeight`/`setDefaultColWidth` 声明（px，不进 undo）后 `SheetGrid` 全部默认尺寸消费点优先读模型，未声明回落内置缺省 28px / 80px（`SHEET_DEFAULT_ROW_HEIGHT`/`SHEET_DEFAULT_COL_WIDTH`，导出/打印适配消费同一常量）。xlsx 导入按文件声明写入：行高 pt→px `Math.round(v * 4 / 3)`（缺省 15pt→20px），列宽字符→px `Math.round(v * 7 + 5)`（缺省 8.43→64px）。
 > - IO 映射：xlsx 往返日期用 1900 系序列数（`t: 'd'`）保真；`exportWorkbookXlsx`/`exportSheetXlsx` 对合并区覆盖格按有效样式（覆盖格解析到锚点，列 → 行 → 格叠加）自动物化纯样式格（值仍空），多行/列合并的外边框在 Excel 端完整渲染；`importCsv` 从 A1 覆盖写入既有表（空格不覆盖既有格，空串清除目标格）；`exportSheetCsv` 合并覆盖格输出空（同 Excel）、带 UTF-8 BOM。
-> - 本库 A1 坐标系统有两套：本子路径的 `parseAddress`/`formatAddress`/`CellRange`（0 基格坐标域）与 formulas 层的 `parseCellRef`/`CellRef`（公式引用域）分立，禁止混用。
-> - 快照级纯变换（`snapshotContentBounds`/`clampSnapshotToBounds`/`insertSnapshotRows`/`deleteSnapshotRows`/`createSnapshotPrintSource`）只在 `@infinitable/sheet` 包公共面，未经 `infinitable/sheet` 子路径转出（子路径白名单与冻结快照未含本组符号）：仓内分层引用从 `@infinitable/sheet` 导入，从 `infinitable/sheet` 导入会解析失败。
+> - 本库 A1 坐标系统有两套：本子路径的 `parseAddress`/`formatAddress`/`SheetRange`（0 基格坐标域）与 formulas 层的 `parseCellRef`/`CellRef`（公式引用域）分立，禁止混用。
 > - 快照行平移**不平移公式引用**（公式原文随行移动、引用文本不改写，平移后引用文本与引用目标错位）——与 `Sheet.insertRows`/`deleteRows` 命令级变换是有意分叉。二选一：交互插删行列走命令系统（公式正确性由引擎保证：平移全表公式引用、被删区间引用记 `#REF!`、进 undo）；宿主对快照做整体重排后静默 `restore`（如数据块行数调整，撤销由宿主自管快照条目）用 `insertSnapshotRows`/`deleteSnapshotRows`。
-> - sheet 侧 `PrintSource` 与 `@infinitable/plugins` 的 `PrintSource` 靠结构化兼容对接（两包不互相依赖、字段逐一对齐）：任一侧改字段必须同步另一侧，失配会在打印内核消费时才暴露；`cellImage` 通道 `createSnapshotPrintSource` 不产出（快照无格图数据源），需要格内图打印的宿主自行实现该字段。
+> - `createSnapshotPrintSource` 返回协议 `GridReadView`（0.4.0 起，旧 sheet 侧 `PrintSource` 类型已删）：打印内核经 `GridReadView` 消费，可选的 `getCellImage` 通道本适配不产出（快照无格图数据源），需要格内图打印的宿主自行实现该字段。
 
 ## 常见问题
 
@@ -559,7 +532,7 @@ let grid: SheetGrid | undefined
 const sheet = new Sheet('Sheet1')
 
 function mount(): void {
-  grid?.release()
+  grid?.destroy()
   grid = new SheetGrid({ container, sheet, width: 720, height: 400 })
 }
 mount()

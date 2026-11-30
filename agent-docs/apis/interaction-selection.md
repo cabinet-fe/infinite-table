@@ -45,7 +45,7 @@ table.selectCells([
 ```ts
 /** 选区段：start 为锚点，end 为焦点侧（可反向，读取边界用 normalizeRange） */
 interface SelectionRange {
-  start: { col: number; row: number } // 格坐标（0 基；统一入口类型名 GridCellRef，未随选区面导出）
+  start: { col: number; row: number } // 格坐标（0 基；统一入口类型名 CellAddress，未随选区面导出）
   end: { col: number; row: number }
 }
 
@@ -102,6 +102,7 @@ export interface FillDragEndEvent {
 - `selectRow(row)` / `selectCol(col)` / `selectAll()` / `clearSelection()` — 整行/整列/全选/清空。
 - `getSelection(): SelectionSnapshot` / `getSelectedCellRanges(): SelectionRange[]`（返回副本，段 start/end 可反向）。
 - `applyExternalSelection(snapshot)` — 外部模型选区回写：钳制到数据区（行头/列头带坐标不入库）、刷新 sky 浮层但不广播（天然防回环）。
+- `ListTableOptions.interactiveSelection: false`（0.4.0 起）— 指针/键盘不再驱动选区（拖选/点选/表头与角点全选/方向键 Tab/填充柄一并关闭）；选区退化为 `applyExternalSelection` 写入的外部高亮面，照常绘制与广播。
 - `setHighlightRanges(ranges: readonly HighlightRange[])` — sky 浮层宿主高亮区（公式引用染色框等）。
 - `setSelectionAnchor(anchor | null)` — 编辑拾取会话的选区锚点绘制。
 

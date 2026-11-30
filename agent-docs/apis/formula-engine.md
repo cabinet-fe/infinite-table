@@ -1,13 +1,13 @@
 ---
 title: formulas 公式引擎
-description: infinitable 公式引擎：A1 地址系统（parseCellRef/formatCellRef/colLetters/createRangeRef）、parseFormula Pratt 解析、evaluate 求值（FormulaResolver 宿主取值注入 + options.functions 实例函数集）、函数注册表读写（49 个内置函数元数据查询 + registerFormulaFunction 全局自定义函数注册 + 实例函数集覆盖）、7 种错误值（isFormulaErrorCode 错误码判定）、DependencyGraph 依赖图增量重算与按表查询（formulasOf/affectedBySheet）、shiftFormulaText/shiftFormulaRefs 引用平移（行列插删 + 填充柄增量）与 scanFormulaReferences 容错引用扫描。四则与 SUM/AVERAGE/ROUND/ABS 走 @cat-kit/core $n 精确计算。
+description: infinitable 公式引擎：A1 地址系统（parseCellRef/formatCellRef/colLetters/createRangeRef）、parseFormula Pratt 解析、evaluate/evaluateAst 求值（FormulaResolver 宿主取值注入 + options.functions 实例函数集 + options.lookupCache 批内查找索引）、函数注册表读写（49 个内置函数元数据查询 + registerFormulaFunction 全局自定义函数注册 + 实例函数集覆盖）、7 种错误值（isFormulaErrorCode 错误码判定）、DependencyGraph 依赖图增量重算与按表查询（formulasOf/affectedBySheet）、shiftFormulaText/shiftFormulaRefs 引用平移（行列插删 + 填充柄增量）与 scanFormulaReferences 容错引用扫描。四则与 SUM/AVERAGE/ROUND/ABS 走 @cat-kit/core $n 精确计算。
 aliases: [Formula, 公式, 公式引擎, formula, evaluate, A1, registerFormulaFunction, tokenizeFormula, 实例函数集]
-keywords: [evaluate, parseFormula, parseCellRef, formatCellRef, colLetters, formatRangeRef, createRangeRef, FormulaError, formulaError, isFormulaError, isFormulaErrorCode, FormulaParseError, "#DIV/0!", "#VALUE!", "#NAME?", DependencyGraph, affectedBy, affectedBySheet, formulasOf, scanFormulaReferences, collectAstReferences, listFormulaFunctions, getFormulaFunctionInfo, registerFormulaFunction, getFormulaFunction, FormulaFunction, FormulaFunctionOverrides, EvalValue, FormulaEvalContext, FormulaResolver, shiftFormulaText, shiftFormulaRefs, SUM, 依赖图, 求值, 跨表引用, 自定义函数, 实例函数集, 引用平移]
+keywords: [evaluate, evaluateAst, FormulaLookupCache, lookupCache, parseFormula, parseCellRef, formatCellRef, colLetters, formatRangeRef, createRangeRef, FormulaError, formulaError, isFormulaError, isFormulaErrorCode, FormulaParseError, "#DIV/0!", "#VALUE!", "#NAME?", DependencyGraph, affectedBy, affectedBySheet, formulasOf, scanFormulaReferences, collectAstReferences, listFormulaFunctions, getFormulaFunctionInfo, registerFormulaFunction, getFormulaFunction, FormulaFunction, FormulaFunctionOverrides, EvalValue, FormulaEvalContext, FormulaResolver, shiftFormulaText, shiftFormulaRefs, SUM, 依赖图, 求值, 跨表引用, 自定义函数, 实例函数集, 引用平移]
 ---
 
 # formulas 公式引擎
 
-`infinitable`（formulas 层）导出公式引擎：A1 地址系统（0 基坐标 + `$` 绝对标记 + 跨表名）、Pratt 解析器（`parseFormula`）、纯函数求值器（`evaluate`，单元格读取经 `FormulaResolver` 由宿主注入）、函数注册表（49 个内置函数元数据查询 + `registerFormulaFunction` 全局自定义函数注册，大小写不敏感、同名覆盖；另支持 `options.functions` 实例函数集——按求值注入的覆盖集，多工作簿隔离用）、7 种错误值体系（`isFormulaErrorCode` 错误码判定）、依赖图（公式格 → 静态引用的反向索引，宿主驱动增量重算；`formulasOf`/`affectedBySheet` 按表查询）、引用平移（`shiftFormulaText`：行列插删时 token 级改写公式文本，`@infinitable/sheet` 模型消费；`shiftFormulaRefs`：填充柄按行列增量平移引用）与容错引用扫描（编辑染色框用）。四则与 SUM/AVERAGE/ROUND/ABS 走 `@cat-kit/core` 的 `$n` 精确计算（结果仍 JS number）。分词/AST 细节/强制转换原语（原 `tokenizeFormula`/`evaluateAst`/`coerceTo*`，0.1.2 起不再导出）为包内深路径能力；注册表写入（`registerFormulaFunction` 族）与求值上下文类型（`FormulaEvalContext`）已随 `@infinitable/sheet` 模型层落地公共化。v1 不做：循环引用检测（`#CYCLE!` 枚举保留）、数组公式（区域作为最终结果求值为 `#VALUE!`）。
+`infinitable`（formulas 层）导出公式引擎：A1 地址系统（0 基坐标 + `$` 绝对标记 + 跨表名）、Pratt 解析器（`parseFormula`）、纯函数求值器（`evaluate`，单元格读取经 `FormulaResolver` 由宿主注入）、函数注册表（49 个内置函数元数据查询 + `registerFormulaFunction` 全局自定义函数注册，大小写不敏感、同名覆盖；另支持 `options.functions` 实例函数集——按求值注入的覆盖集，多工作簿隔离用）、7 种错误值体系（`isFormulaErrorCode` 错误码判定）、依赖图（公式格 → 静态引用的反向索引，宿主驱动增量重算；`formulasOf`/`affectedBySheet` 按表查询）、引用平移（`shiftFormulaText`：行列插删时 token 级改写公式文本，`@infinitable/sheet` 模型消费；`shiftFormulaRefs`：填充柄按行列增量平移引用）与容错引用扫描（编辑染色框用）。四则与 SUM/AVERAGE/ROUND/ABS 走 `@cat-kit/core` 的 `$n` 精确计算（结果仍 JS number）。`evaluateAst`（对已解析 AST 求值）与批内查找索引 `FormulaLookupCache`（0.4.0 起）已转出；分词/强制转换原语（`tokenizeFormula`/`coerceTo*`，0.1.2 起不再导出）为包内深路径能力；注册表写入（`registerFormulaFunction` 族）与求值上下文类型（`FormulaEvalContext`）已随 `@infinitable/sheet` 模型层落地公共化。v1 不做：循环引用检测（`#CYCLE!` 枚举保留）、数组公式（区域作为最终结果求值为 `#VALUE!`）。
 
 ## 快速上手
 
@@ -211,8 +211,26 @@ export function evaluate(
     cell?: { col: number; row: number }
     /** 实例函数集：求值查表先于此、未命中回落全局注册表（多工作簿宿主注入，见 FormulaFunctionOverrides） */
     functions?: FormulaFunctionOverrides
+    /** 批内查找索引缓存：VLOOKUP/HLOOKUP/MATCH 精确匹配共享首列/首行哈希索引（0.4.0 起） */
+    lookupCache?: FormulaLookupCache
   },
 ): number | string | boolean | FormulaError
+
+/** 对已解析 AST 求值（0.4.0 起转出）：配合 parseFormula 复用语法树，免去同一公式反复解析 */
+export function evaluateAst(
+  ast: AstNode,
+  resolver: FormulaResolver,
+  options?: FormulaEvaluateOptions,
+): number | string | boolean | FormulaError
+
+/**
+ * 批内查找索引缓存（0.4.0 起转出）：宿主按求值批次创建，经 FormulaEvaluateOptions.lookupCache
+ * 传入 evaluate/evaluateAst；批内多个 VLOOKUP/HLOOKUP/MATCH 精确匹配共享首列/首行哈希索引
+ * （逐格线性扫描降为 O(1) 命中）。批次结束即销毁，不跨编辑持久化。
+ */
+export class FormulaLookupCache {
+  clear(): void // 清空全部已建索引（提前终结批次时用）
+}
 
 // ---- 函数注册表（写入与查询均公共：49 内置 + 自定义函数） ----
 
@@ -337,6 +355,8 @@ export function listFormulaFunctions(): FormulaFunctionInfo[]
 
 `registerFormulaFunction(name, def)` / `getFormulaFunction(name, overrides?)` — 注册表读写（模块级全局注册表，大小写不敏感、同名覆盖）：自定义函数经 `def.impl` 参与 `evaluate` 求值（第二参为 `FormulaEvalContext` 求值上下文）；`volatile: true` 经 `astHasVolatileCall`（以注册表元数据为准）被宿主识别为易失；带 `meta` 的注册进分类面板与参数提示，缺省 `meta` 的注册仍出现在 `listFormulaFunctions`（description 为空、category 为 undefined，仅显示函数名）。实例函数集（`FormulaFunctionOverrides`）：`evaluate` 的 `options.functions` 注入按调用隔离的覆盖集——查表先于全局注册表（可覆盖内置函数）、不传时回落全局；多工作簿隔离的自定义函数用它，单应用全局扩展直接 `registerFormulaFunction`。
 
+`evaluateAst(ast, resolver, options?)` — 对已解析 AST 求值（0.4.0 起转出）：与 `evaluate` 同签名同返回，`parseFormula` 产物可直接复用，免去同一公式反复解析；`evaluate` 传 `AstNode` 时内部即转发本函数。`FormulaLookupCache` — 批内查找索引缓存（0.4.0 起转出）：按求值批次创建，经 `options.lookupCache` 传入 `evaluate`/`evaluateAst`；批内多个 `VLOOKUP`/`HLOOKUP`/`MATCH` **精确匹配**共享首列/首行哈希索引（逐格线性扫描降为 O(1) 命中，索引保留首次命中语义），批次结束即销毁不跨编辑持久化；`clear()` 提前终结批次。模糊匹配与非精确查找不消费该缓存。
+
 `isFormulaErrorCode(value)` — 判定是否 7 种错误码字符串之一（错误码字符串反序列化校验用）。
 
 `shiftFormulaText(formula, axis, at, count, mode)` — 行列插删时 token 级平移全部引用（`at`/`count` 0 基）：插入 `start >= at` 整体后移、跨插入点的区域扩展；删除按保留量裁剪（区域收缩），保留 0 或单格被删 → `broken: true`（被删引用以 `#REF!` 占位，落库策略由调用方决定）；`A$1` 行绝对不随行平移、`$A1` 列绝对不随列平移（区域起点绝对时整区域不随该轴移动）；引用形态后紧跟 `(` 的函数名（如 `LOG10(`）不平移；解析失败原样返回（`broken: false`）。`shiftFormulaRefs(formula, deltaRow, deltaCol)` — 填充柄复制语义的增量平移：`$` 绝对轴坐标锁定不动，非绝对轴整体加 delta；任一端出界（负坐标）整个引用以 `#REF!` 占位；delta 全 0 或解析失败时原样返回。与 `shiftFormulaText` 共用包内 token 改写骨架（`rewriteFormulaRefs`，深路径不导出）。`tokenText(token)` — token → 文本（数字按原文保精度，字符串/引号表名补回转义）。
@@ -428,6 +448,34 @@ console.log(evaluate('ADDER(1,2)', resolver)) // => FormulaError { code: '#NAME?
 
 `FormulaFunctionOverrides` 是 `ReadonlyMap<string, FormulaFunction>`——工作簿级自定义函数（多簿隔离、按簿覆盖内置）走 `infinitable/sheet` 的 `new Workbook({ functions })`，由 sheet 的 FormulaEngine 自动注入每次求值，不必手工传 `options.functions`。
 
+### 批内查找索引与 AST 复用求值
+
+```ts
+import { evaluate, evaluateAst, FormulaLookupCache, parseFormula } from 'infinitable'
+
+const values = new Map<string, unknown>([
+  ['0,0', '华东'],
+  ['0,1', 120],
+  ['1,0', '华南'],
+  ['1,1', 80],
+])
+const resolver = {
+  cell: (ref: { col: number; row: number }) => values.get(`${ref.col},${ref.row}`) ?? null,
+  range: () => [],
+}
+
+// 同一轮重算里的多次查找共享一份索引：缓存按批次创建、批后销毁
+const lookupCache = new FormulaLookupCache()
+const text = 'IF(VLOOKUP("华东", A1:B2, 2, FALSE) > 100, "达标", "不达标")'  // FALSE = 精确匹配（消费缓存）
+const ast = parseFormula(text)
+console.log(evaluateAst(ast, resolver, { lookupCache })) // => '达标'
+console.log(evaluate(text, resolver, { lookupCache })) // => '达标'（字符串入口同样消费缓存）
+
+// evaluateAst 复用语法树：同一公式换数据重算时不再重复解析
+values.set('0,1', 90)
+console.log(evaluateAst(ast, resolver)) // => '不达标'
+```
+
 ### 依赖图驱动增量重算
 
 ```ts
@@ -469,11 +517,11 @@ for (const dependent of graph.affectedBy([{ sheet: 'Sheet1', col: 0, row: 0 }]))
 
 > [!WARNING]
 > - `evaluate` 的入参不含前导 `=`：宿主剥离 `=` 后传入（`=SUM(A1)` 传入 `SUM(A1)`）；传带 `=` 的文本会得到 `#ERROR!`。
-> - 本库 `CellRef`（formulas）是 A1 引用（含 `colAbsolute`/`rowAbsolute`/`sheet`），与 core 的格坐标（统一入口别名 `GridCellRef`，仅 `{col, row}`）是不同类型；跨层换算时自行映射。
+> - 本库 `CellRef`（formulas）是 A1 引用（含 `colAbsolute`/`rowAbsolute`/`sheet`），与格坐标 `CellAddress`（0.4.0 起主入口统一格坐标词汇，仅 `{col, row}`）是不同类型；跨层换算时自行映射。
 > - 坐标一律 0 基：`{ col: 0, row: 0 }` 是 A1；`parseCellRef('B3')` 返回 `{ col: 1, row: 2 }`。
 > - 求值是纯函数：不做循环引用检测（互相引用会栈溢出，宿主须用 DependencyGraph 自建递归护栏，可产出 `#CYCLE!`）；不做数组公式（区域终值 `#VALUE!`）。
 > - `FormulaResolver.cell/range` 约定不抛错：抛错由引擎捕获并转为 `#REF!`。
-> - 函数注册表读写均在公共面（`registerFormulaFunction`/`getFormulaFunction`/`getFormulaFunctionInfo`/`listFormulaFunctions`）：自定义函数注册是公共能力（模块级全局注册表、大小写不敏感、同名覆盖），实例函数集（`evaluate` 的 `options.functions`）按求值隔离、不写全局；仍为深路径的只有分词/AST 细节/强制转换原语（原 `tokenizeFormula`/`evaluateAst`/`coerceTo*`，0.1.2 起不再导出）。
+> - 函数注册表读写均在公共面（`registerFormulaFunction`/`getFormulaFunction`/`getFormulaFunctionInfo`/`listFormulaFunctions`）：自定义函数注册是公共能力（模块级全局注册表、大小写不敏感、同名覆盖），实例函数集（`evaluate` 的 `options.functions`）按求值隔离、不写全局；仍为深路径的只有分词/强制转换原语（`tokenizeFormula`/`coerceTo*`，0.1.2 起不再导出；`evaluateAst` 0.4.0 起重新转出）。
 
 ## 常见问题
 

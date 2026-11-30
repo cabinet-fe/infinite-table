@@ -185,7 +185,7 @@ const dirty: CellRange[] = [
 ]
 table.setMergeCells(dirty)
 // console: [infinitable] ListTable.setMergeCells: dropped overlapping merge range [1,5 ~ 2,5] ...
-console.log(table.mergeCells.ranges) // => [{ startCol: 0, startRow: 5, endCol: 1, endRow: 5 }]
+console.log(table.getMergeRanges()) // => [{ startCol: 0, startRow: 5, endCol: 1, endRow: 5 }]
 
 // 宿主写快照前自救脏数据：与引擎同语义的重叠消解
 const clean = sanitizeMerges(dirty)
