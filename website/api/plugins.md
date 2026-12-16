@@ -5,13 +5,13 @@ description: 官方插件 API：图表（Chart.js 按需加载与单元格声明
 
 # 插件（plugins）
 
-`plugins` 提供三个官方插件工厂，全部实现 `EnginePlugin` 契约：
+主入口提供三个工厂。水印与打印实现 `EnginePlugin`，图表工厂返回可传给 `ListTable` 的解析器和加载方法。
 
-| 插件       | 工厂                    | `name`        | 能力                                                      |
-| ---------- | ----------------------- | ------------- | --------------------------------------------------------- |
-| 单元格图表 | `createChartPlugin`     | `'chart'`     | 解析格内图表声明，Chart.js 离屏出图，落 L2 media 位图管线 |
-| 文字水印   | `createWatermarkPlugin` | `'watermark'` | 顶层 overlay 平铺文字，锚定视口不随滚动                   |
-| 打印       | `createPrintPlugin`     | `'print'`     | headless 分页与文档 HTML、iframe 打印、DOM 预览           |
+| 插件       | 工厂                    | `name`        | 能力                                                        |
+| ---------- | ----------------------- | ------------- | ----------------------------------------------------------- |
+| 单元格图表 | `createChartPlugin`     | —             | 解析格内图表声明，Chart.js 离屏出图，进入 L2 media 位图管线 |
+| 文字水印   | `createWatermarkPlugin` | `'watermark'` | 顶层 overlay 平铺文字，锚定视口不随滚动                     |
+| 打印       | `createPrintPlugin`     | `'print'`     | headless 分页与文档 HTML、iframe 打印、DOM 预览             |
 
 所有工厂与类型均从 `infinitable` 主入口导入。
 
@@ -20,45 +20,40 @@ description: 官方插件 API：图表（Chart.js 按需加载与单元格声明
 ```ts
 interface EnginePlugin {
   readonly name: string
-  mount(engine: EngineAssembly): void
-  unmount?(engine: EngineAssembly): void
+  readonly mount: (engine: EngineAssembly) => void | (() => void)
+  readonly unmount?: (engine: EngineAssembly) => void
 }
 ```
 
-挂载参数是 `EngineAssembly` 装配协议面（`import type { EngineAssembly } from 'infinitable'`），不是 `ListTable` 具体类型：水印、打印等协议插件只依赖该面，挂到 `ListTable`、pivot 引擎 `PivotGrid` 等任何实现该面的引擎都生效；图表插件需要表格领域能力，内部把参数收窄为 `ListTable`。
-
-两种注册方式等价：
+`ListTable`、`SheetGrid` 和 `PivotGrid` 均支持协议插件。可以在构造时传入 `plugins` 或在运行时调用 `use`。
 
 ```ts
 import { ListTable, createChartPlugin, createWatermarkPlugin } from 'infinitable'
 
+const chart = createChartPlugin({
+  resolveCellChart: (col, row) => declarations.get(`${col},${row}`),
+})
 const table = new ListTable({
   width: 900,
   height: 500,
   columns,
   records,
   hostOptions: { container },
-  plugins: [
-    createChartPlugin({ resolveCellChart: (col, row) => declarations.get(`${col},${row}`) }),
-    createWatermarkPlugin({ enabled: true, text: '内部资料' }),
-  ],
+  resolveCellChart: chart.resolveCellChart,
+  plugins: [createWatermarkPlugin({ enabled: true, text: '内部资料' })],
 })
 ```
 
 ```ts
 import { createPrintPlugin } from 'infinitable'
 
-const printer = createPrintPlugin({ source })
-table.use(printer)
+const printer = createPrintPlugin({})
+const removePrinter = table.use(printer)
+const pages = printer.paginate()
+removePrinter()
 ```
 
-- 构造参数 `plugins` 在首次场景重建之前挂载，渲染接线参与首帧。
-- `table.use(plugin)` 立即调用 `mount`；图表插件在场景已初始化时会补一次几何重建，使图表即时上图。
-- `ListTable.destroy()` 按注册的逆序调用 `unmount`。没有内置的「注销单个插件」API；各插件的 `unmount` 可从句柄直接调用，重复调用是安全的。
-
-::: tip
-`name` 是插件在注册路径中的标识，不是运行时去重键。同一实例重复 `use` 会重复挂载；同一 `name` 的两个实例会依次挂载，由后挂载者覆盖同类预留位（如 `chartMediaResolver`）。
-:::
+同一插件实例重复调用 `use` 会返回原卸载函数。同名的新实例会替换旧实例。可以调用卸载函数、`unuse(plugin)` 或 `unuse(name)` 单独卸载，`destroy()` 会按注册逆序卸载其余插件。详见[插件开发](/guide/plugin-development)。
 
 ## 图表插件
 
@@ -87,19 +82,18 @@ interface ChartPluginOptions {
 ### 句柄
 
 ```ts
-interface ChartPluginHandle extends EnginePlugin {
+interface ChartPluginHandle {
+  readonly resolveCellChart: (col: number, row: number) => ChartCellMedia | null
   getChartSpec(col: number, row: number): ChartSpec | null
   loadLibrary(): Promise<ChartJsModule>
 }
 ```
 
-| 成员                     | 说明                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `name`                   | `'chart'`                                                                                                     |
-| `mount(engine)`          | 把挂载参数收窄为表格引擎，将「格 → 图表媒体」解析器写入 `chartMediaResolver` 预留位；晚挂载时触发一次几何重建 |
-| `unmount(engine)`        | 仅当预留位仍指向本插件的解析器时置 `null`                                                                     |
-| `getChartSpec(col, row)` | 解析该格声明；未声明或非法返回 `null`，不抛异常                                                               |
-| `loadLibrary()`          | 按需加载 Chart.js，返回模块（模块级缓存）                                                                     |
+| 成员                     | 说明                                                                     |
+| ------------------------ | ------------------------------------------------------------------------ |
+| `resolveCellChart`       | 作为 `ListTableOptions.resolveCellChart` 传入，返回位图生产描述或 `null` |
+| `getChartSpec(col, row)` | 解析该格声明；未声明或非法返回 `null`，不抛异常                          |
+| `loadLibrary()`          | 按需加载 Chart.js，返回模块（模块级缓存）                                |
 
 ### 声明格式
 
@@ -198,10 +192,13 @@ import('chart.js').then((module) => {
 ## 水印插件
 
 ```ts
-function createWatermarkPlugin(config: WatermarkTextConfig): WatermarkHandle
+function createWatermarkPlugin(
+  config: WatermarkTextConfig,
+  options?: WatermarkPluginOptions,
+): WatermarkHandle
 ```
 
-配置是必填位置参数，`enabled` 与 `text` 必填，样式字段可选。
+配置中的 `enabled` 与 `text` 必填。无 DOM 环境可通过第二个参数的 `canvasFactory` 注入离屏画布工厂。
 
 ### 配置
 
@@ -249,8 +246,8 @@ interface WatermarkHandle extends EnginePlugin {
 | 成员                  | 说明                                                           |
 | --------------------- | -------------------------------------------------------------- |
 | `name`                | `'watermark'`                                                  |
-| `mount(engine)`       | 按 `enabled` 经协议面 `engine.setOverlayPainter` 写入或清空    |
-| `unmount(engine)`     | 置 `setOverlayPainter(null)`，还原预留位                       |
+| `mount(engine)`       | 启用时用 `registerPainter` 在 `overlay` 槽位注册水印           |
+| `unmount(engine)`     | 注销水印绘制器并释放引擎引用                                   |
 | `updateConfig(patch)` | 浅合并配置；任一项变化触发整层失效，一帧内重绘；值未变则无操作 |
 | `getConfig()`         | 返回缺省值已并入的完整配置副本                                 |
 | `isEnabled()`         | 当前 `enabled`                                                 |
@@ -273,13 +270,13 @@ watermark.isEnabled() // true
 function createPrintPlugin(options: PrintPluginOptions): PrintPluginHandle
 ```
 
-打印链路本身 headless：`mount` 只记录挂载引擎，不接线任何挂点，全部能力经句柄方法调用，可脱离引擎实例使用。
+挂载后，打印插件从引擎读取网格数据。显式提供 `source` 时可以独立调用分页、构建 HTML 等方法。
 
 ### 配置
 
 ```ts
 interface PrintPluginOptions {
-  source: PrintSource
+  source?: GridReadView
   config?: PrintConfig
   hooks?: {
     print?: (iframe: HTMLIFrameElement) => void | Promise<void>
@@ -289,54 +286,52 @@ interface PrintPluginOptions {
 
 | 选项          | 说明                                                                                     |
 | ------------- | ---------------------------------------------------------------------------------------- |
-| `source`      | 打印数据源，必填                                                                         |
+| `source`      | 显式数据源优先，缺省使用挂载引擎的 `capabilities.gridRead`                               |
 | `config`      | 基线打印配置；方法调用未显式给 `config` 时回落到此，再缺省为 `{}`                        |
 | `hooks.print` | 打印触发钩子；缺省调用 `iframe.contentWindow.print()`。`PrintHooks` 类型未从公共入口导出 |
 
 ### 数据源
 
 ```ts
-interface PrintSource {
-  name: string
-  rowCount: number
-  colCount: number
-  rowHeight(row: number): number
-  colWidth(col: number): number
-  merges(): readonly CellRange[]
-  cellValue(col: number, row: number): unknown
-  cellStyle(col: number, row: number): CellStyle | undefined
-  displayValue(col: number, row: number): unknown
+interface GridReadView {
+  readonly name?: string
+  readonly rowCount: number
+  readonly colCount: number
+  readonly frozenBottomRowCount?: number
+  getRowHeight(row: number): number
+  getColWidth(col: number): number
+  getMergeRanges(): readonly CellRange[]
+  getCellValue(col: number, row: number): unknown
+  getCellStyle(col: number, row: number): CellStyle | undefined
+  getCellText(col: number, row: number): string
+  getCellImage?(col: number, row: number): string | null | undefined
 }
 ```
 
-| 成员                     | 说明                                                      |
-| ------------------------ | --------------------------------------------------------- |
-| `name`                   | 表名；也是页眉页脚 `{title}` 的缺省来源                   |
-| `rowCount` / `colCount`  | 数据行数 / 列数（含重复表头行）                           |
-| `rowHeight` / `colWidth` | 行高 / 列宽，单位 px（96dpi）                             |
-| `merges`                 | 合并区域列表（grid 的 `CellRange`，0 基闭区间）           |
-| `cellValue`              | 原始格值；分组换页按此判定，不受显示链影响                |
-| `cellStyle`              | 有效格样式（grid 的 `CellStyle`）；无样式返回 `undefined` |
-| `displayValue`           | 显示值；页面构建消费                                      |
+| 成员                           | 说明                                  |
+| ------------------------------ | ------------------------------------- |
+| `name`                         | 可选表名，供页眉页脚的 `{title}` 使用 |
+| `rowCount` / `colCount`        | 数据行数和列数，包含重复表头行        |
+| `getRowHeight` / `getColWidth` | 行高和列宽，单位 px（96dpi）          |
+| `getMergeRanges`               | 合并区域列表，0 基闭区间              |
+| `getCellValue`                 | 原始格值，用于分组换页和页级聚合      |
+| `getCellStyle`                 | 生效样式，缺省返回 `undefined`        |
+| `getCellText` / `getCellImage` | 显示文本和可选的单元格图片地址        |
 
 ### 引擎供数适配
 
-```ts
-function createEnginePrintSource(
-  engine: EngineAssembly,
-  options?: EnginePrintSourceOptions,
-): PrintSource
-```
-
-宿主打印引擎实例（`ListTable`、`PivotGrid` 等）时不必自写适配器：`createEnginePrintSource` 从引擎装配协议的导出读取面（`engine.read`）逐项映射打印数据源——行列数、行高列宽、合并区、原始值、有效样式与有效显示文本。`options.name` 作为表名（缺省空串）。引擎未提供导出读取面（`engine.read` 缺失）时 fail-fast 抛错。
+用 `table.use(printer)` 挂载后，插件从 `ListTable`、`SheetGrid` 或 `PivotGrid` 读取有效的行列尺寸、合并区、样式、原始值和显示文本。若调用句柄方法时显式数据源和引擎读取能力都缺失，插件会抛错。
 
 ```ts
-import { createEnginePrintSource, createPrintPlugin } from 'infinitable'
+import { createPrintPlugin } from 'infinitable'
 
-const printer = createPrintPlugin({ source: createEnginePrintSource(table, { name: '销售明细' }) })
+const printer = createPrintPlugin({})
+const removePrinter = table.use(printer)
+const html = printer.buildDocumentHtml()
+removePrinter()
 ```
 
-适配 `infinitable/sheet` 时，可从 `SheetSnapshot` 的 `cells` 稀疏条目、`rowHeights` / `colWidths` 元组映射；`Sheet` 模型的 getter 形态也可直接包装。
+打印电子表格快照时，从 `infinitable/sheet` 导入 `createSnapshotPrintSource`，将它返回的 `GridReadView` 作为 `source` 传入。
 
 ### 打印配置
 
@@ -427,7 +422,7 @@ interface PrintHeaderFooterConfig {
 | `{pageCount}`   | 总页数                                |
 | `{date}`        | 本地日期 `yyyy-MM-dd`                 |
 | `{time}`        | 本地时间 `HH:mm`                      |
-| `{title}`       | 表名（`PrintSource.name`）            |
+| `{title}`       | 表名（`GridReadView.name`）           |
 | `{pageSum:COL}` | 本页第 `COL` 列数值之和；空集为 `0`   |
 | `{pageAvg:COL}` | 本页第 `COL` 列数值平均值；空集为空串 |
 | `{pageMax:COL}` | 本页第 `COL` 列数值最大值；空集为空串 |
@@ -500,12 +495,12 @@ const printer = createPrintPlugin({
     name: '销售报表',
     rowCount: 200,
     colCount: 6,
-    rowHeight: () => 28,
-    colWidth: () => 120,
-    merges: () => [],
-    cellValue: (col, row) => values[row]?.[col],
-    cellStyle: () => undefined,
-    displayValue: (col, row) => values[row]?.[col],
+    getRowHeight: () => 28,
+    getColWidth: () => 120,
+    getMergeRanges: () => [],
+    getCellValue: (col, row) => values[row]?.[col],
+    getCellStyle: () => undefined,
+    getCellText: (col, row) => String(values[row]?.[col] ?? ''),
   },
   config: {
     paperSize: 'A4',

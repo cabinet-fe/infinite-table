@@ -11,7 +11,7 @@ description: grid 与 table 两层的公共 API：SheetModel 与 EnginePlugin、
 
 索引：
 
-- [SheetModel 与 EnginePlugin](#sheetmodel-与-tableplugin)
+- [SheetModel 与 EnginePlugin](#sheetmodel-与-engineplugin)
 - [主题](#主题)
 - [样式](#样式)
 - [选区](#选区)
@@ -77,20 +77,18 @@ const table = new ListTable({
 ```ts
 export interface EnginePlugin {
   readonly name: string
-  /** 挂载：构造传入 plugins 或引擎 use() 注册时立即调用；参数为引擎装配协议面 */
-  mount(engine: EngineAssembly): void
-  /** 卸载：引擎销毁时按注册逆序调用 */
-  unmount?(engine: EngineAssembly): void
+  readonly mount: (engine: EngineAssembly) => void | (() => void)
+  readonly unmount?: (engine: EngineAssembly) => void
 }
 ```
 
-| 成员      | 类型                                       | 说明                                                |
-| --------- | ------------------------------------------ | --------------------------------------------------- |
-| `name`    | `readonly string`                          | 插件名                                              |
-| `mount`   | `(engine: EngineAssembly) => void`         | 构造传入 `plugins` 或调用 `engine.use()` 时立即执行 |
-| `unmount` | `(engine: EngineAssembly) => void`（可选） | 引擎销毁时按注册逆序调用                            |
+| 成员      | 类型                                               | 说明                           |
+| --------- | -------------------------------------------------- | ------------------------------ |
+| `name`    | `readonly string`                                  | 插件名，注册时按名称去重       |
+| `mount`   | `(engine: EngineAssembly) => void \| (() => void)` | 挂载时立即执行，可返回清理函数 |
+| `unmount` | `(engine: EngineAssembly) => void`（可选）         | 卸载时在清理函数之后调用       |
 
-挂载参数是 `EngineAssembly` 装配协议面（渲染宿主、数据面、主题、painter 槽位、插件槽位与生命周期），不是 `ListTable` 具体类型：`ListTable` 与 pivot 引擎 `PivotGrid` 等平级引擎都实现该面，只依赖协议面的插件可跨引擎挂载。需要表格领域能力（如 `chartMediaResolver`）的插件把参数收窄为 `ListTable`（实现 `TableEngine` 协议面）。协议面成员清单与挂载细节见[插件开发](/guide/plugin-development)。
+`ListTable`、`SheetGrid` 和 `PivotGrid` 均实现 `EngineAssembly`。插件通过 `capabilities` 探测网格能力，挂载与卸载规则见[插件开发](/guide/plugin-development)。
 
 ```ts
 import type { EnginePlugin } from 'infinitable'
@@ -98,13 +96,16 @@ import type { EnginePlugin } from 'infinitable'
 const plugin: EnginePlugin = {
   name: 'demo-overlay',
   mount(engine) {
-    engine.setOverlayPainter((ctx, viewport) => {
-      ctx.fillStyle = 'rgba(31, 35, 41, 0.05)'
-      ctx.fillRect(0, viewport.height - 24, viewport.width, 24)
+    return engine.registerPainter({
+      id: 'bottom-strip',
+      slot: 'overlay',
+      paint(ctx, viewport) {
+        ctx.save()
+        ctx.fillStyle = 'rgba(31, 35, 41, 0.05)'
+        ctx.fillRect(0, viewport.height - 24, viewport.width, 24)
+        ctx.restore()
+      },
     })
-  },
-  unmount(engine) {
-    engine.setOverlayPainter(null)
   },
 }
 
@@ -634,7 +635,7 @@ export interface CellChartMedia {
 | `key`     | `string`                                        | 内容 key；内容变更自然换 key。table 会叠加格尺寸与 DPR 组成完整缓存 key |
 | `produce` | `(size) => LoadedImage \| Promise<LoadedImage>` | 未命中格级缓存时调用；同 key 并发出图由 table 单飞收敛                  |
 
-`size` 的类型未单独导出，字段为 `{ width, height, dpr }`。图表语义（类型、数据、渲染库）全部在 chart 插件侧；table 只认内容 key 与位图生产者。
+`createChartPlugin` 的 `resolveCellChart` 返回 `ChartCellMedia` 或 `null`，可直接传给表格。`ChartCellMediaSize` 包含 `width`、`height` 和 `dpr`。
 
 ### FloatObject
 
@@ -791,22 +792,23 @@ table.imageService.onImageError((event) => {
 ## 绘制预留位
 
 ```ts
-export type UnderlayPainter = (ctx: RenderContext, viewport: Size) => void
+export type LayerPainter = (ctx: RenderContext, viewport: Size) => void
+export type PainterSlot = 'underlay' | 'overlay'
 
-export type OverlayPainter = (ctx: RenderContext, viewport: Size) => void
+export interface PainterRegistration {
+  readonly id: string
+  readonly slot: PainterSlot
+  readonly order?: number
+  readonly paint: LayerPainter
+}
 ```
 
-| 类型              | 挂载层             | 绘制位置                       | 说明                                                                  |
-| ----------------- | ------------------ | ------------------------------ | --------------------------------------------------------------------- |
-| `UnderlayPainter` | `ground`（最底层） | 表格内容之下                   | 经 `table.setUnderlayPainter` 写入；`ground` 层只在首次写入时惰性创建 |
-| `OverlayPainter`  | `sky`（最上层）    | 选区与浮动对象之上、滚动条之下 | 经 `table.setOverlayPainter` 写入；不新增 canvas 层，节点不可命中     |
-
-`ctx` 以层坐标（即视口坐标）绘制，`viewport` 为当前视口尺寸。二者内容天然锚定视口：滚动 band 失效不波及 ground/sky 的整层内容，容器 `resize` 时节点尺寸与收到视口尺寸同步更新。传 `null` 移除 painter 并整层失效清屏。
+`registerPainter` 将 `underlay` 绘制器放在内容下方的 `ground` 层，将 `overlay` 绘制器放在 `sky` 层。绘制使用视口坐标，容器尺寸变化后 `viewport` 同步更新。引擎按 `order` 升序绘制，默认值为 `0`，相同值按注册顺序排列。同一槽位内，重复使用相同 `id` 会替换原绘制器。
 
 ```ts
-import type { OverlayPainter } from 'infinitable'
+import type { LayerPainter } from 'infinitable'
 
-const watermark: OverlayPainter = (ctx, viewport) => {
+const watermark: LayerPainter = (ctx, viewport) => {
   ctx.save()
   ctx.fillStyle = 'rgba(31, 35, 41, 0.08)'
   ctx.font = '24px sans-serif'
@@ -814,13 +816,13 @@ const watermark: OverlayPainter = (ctx, viewport) => {
   ctx.restore()
 }
 
-table.setOverlayPainter(watermark)
-// 移除：
-table.setOverlayPainter(null)
+const remove = table.registerPainter({ id: 'preview', slot: 'overlay', paint: watermark })
+// 取消预览时调用
+remove()
 ```
 
 ::: tip
-内容之下的水印用 `setUnderlayPainter`，但它会被 body 的不透明底色遮挡；需要在任意主题下都可见时，用顶层 `setOverlayPainter`，或把 `underlayBackgroundColor` 与 body 背景配成透明色。
+`ground` 层在首次注册 `underlay` 时创建。单元格的不透明底色会遮挡衬底内容，需要覆盖在表格上的水印可使用 `overlay`。
 :::
 
 ## 注意事项

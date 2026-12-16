@@ -327,7 +327,7 @@ export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string)
 | `selection-change` | `SheetSelectionState` | 选区变化 |
 | `history-change` | `HistoryState` | 撤销栈变化（工具栏置灰） |
 | `frozen-change` | `FrozenState` | 冻结变化（不进 undo） |
-| `structure-change` | `StructureChange` | 行列插入/删除（宿主须重建 SheetGrid 实例） |
+| `structure-change` | `StructureChange` | 行列插入或删除，SheetGrid 自动同步视图 |
 | `content-reset` | `undefined` | 整表内容替换（导入/undo 回放；视图层全量刷新信号） |
 | `image-change` | `{ id? }` | 浮动图变化（无 id = 整表替换） |
 | `meta-change` | `{ addr?, namespace? }` | Cell Meta 变化（无 addr = 整表替换） |
@@ -338,7 +338,7 @@ export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string)
 
 `SheetGrid` 实例面：
 
-- `getTable(): ListTable` — 底层引擎表实例（调试/进阶用）。
+- `getTable(): TableEngine` 获取底层表格引擎的公共接口。
 - `hitTestSheetAddr(x, y): CellAddress | null` — 容器内相对坐标 → 模型地址（行列头返回 null）。
 - `setSelectionAnchor(addr | null)` — 选区锚点持续高亮（fx 引用拾取）；纯视图态不写模型。
 - `setHighlightRanges(items: readonly SheetGridHighlight[])` — 公式引用拾取染色框（`{ range, color }[]`）；空数组清除。
@@ -346,7 +346,7 @@ export function createSnapshotPrintSource(snapshot: SheetSnapshot, name: string)
 - `setVisible(on: boolean)` — LRU 可见性：隐藏只置脏；激活时一次性全量同步（多 tab 复用单实例用）。
 - `applyAxisSizes(axis, indexes)` — 模型尺寸覆盖即时落到引擎（右键菜单数值项写入路径）。
 - `setCellLink` / `getCellLink` / `clearCellLink` / `insertCellImage` / `removeCellImage` — 透传模型命令通道。
-- `destroy()` — 销毁（幂等）：拆线 + 引擎表销毁；`destroy` 后全部方法为空操作（0.4.0 起由 `release()` 更名）。
+- `destroy()` 解绑事件、卸载插件并销毁底层表格，可重复调用。
 
 内建交互：容器聚焦后 Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做（走模型命令栈）、Ctrl+A 全选、Delete 删除选中浮动图；只读态撤销重做与删除关闭。滚轮接线在引擎消费滚动时才 `preventDefault`（轴余量为 0 放行冒泡）；`scrollbar.mode: 'native'` 时整体让位给原生滚动容器。
 
@@ -506,7 +506,7 @@ console.log(source.getCellText(0, 0)) // => '合计'
 > [!WARNING]
 > - `createSheetPlugin` / `SheetPluginHandle` 已删除（0.2.x 清理，主入口与 plugins 层均不再导出）：电子表格能力一律经 `infinitable/sheet` 的 `Sheet`/`Workbook`/`SheetGrid` 消费。旧插件操作面对照——Store 直写 → `Sheet.setCellValue`/`setCellStyle` 等；`handle.undo/redo` → `sheet.undo()/redo()`；`saveSnapshot/restoreSnapshot` → `sheet.snapshot()/restore()`；`borderEdge/borderCells` → `buildBorderPresetItems` + `composeCellStyles`；`exportSheet` → `exportSheetXlsx`/`exportWorkbookXlsx`。
 > - 一切写操作（值/公式/样式/合并/图片/meta/结构）都经命令系统执行并进入撤销栈；**不进 undo** 的清单：冻结、行列尺寸、默认行列尺寸、选区、`restore()` 全量灌回（对齐 Excel 有意为之）。
-> - `sheet.rows`/`cols` 为 0 = 未声明（`SheetGrid` 构造期写入渲染尺寸）；行列插入/删除后模型行列数变化超出发擎适配面（引擎维度构造期固定），宿主必须重建 `SheetGrid` 实例——模型事件 `structure-change` 即此信号。
+> - `sheet.rows` 或 `sheet.cols` 为 0 表示尚未指定。`SheetGrid` 初始化时设置渲染尺寸，随后自动同步行列插入和删除。
 > - `growOnScroll` 缺省 `true`（WPS 式无限表格：初始网格按「可视+缓冲」给足，滚动触界后扩容）；`false` 为固定尺寸网格，滚动与容器 resize 均不增长。
 > - v0.3.3 起，容器尺寸连续变化时，`SheetGrid` 在最后一次变化后 100ms 才按容器 `clientWidth`/`clientHeight` 调整视口（拖动期间保持上一尺寸，停手后落地一次）。宽或高为 0 时跳过，保留当前视口。
 > - 公式口径：`setCellValue` 识别 `'='` 前缀转公式；解析失败记 `#ERROR!`；循环引用记 `#CYCLE!`；被引表删除后引用方记 `#REF!`（不入 undo）；公式原文存 `CellData.f`（不带 `'='`），`getDisplayValue` 返回计算缓存。
@@ -520,26 +520,9 @@ console.log(source.getCellText(0, 0)) // => '合计'
 
 ## 常见问题
 
-### 改了 Sheet 数据但 SheetGrid 表现不对 / 行列插入后表格没变化
+### 行列插入或删除后何时刷新视图
 
-原因：行列数变化（`insertRows` 等）超出发擎适配面——引擎维度构造期固定，`SheetGrid` 不随 `structure-change` 自动扩引擎。修复：订阅 `structure-change` 重建 `SheetGrid` 实例；多实例场景切换前对隐藏实例调 `setVisible(false)`，切回 `setVisible(true)` 自动全量同步。
-
-```ts
-import { Sheet, SheetGrid } from 'infinitable/sheet'
-
-const container = document.querySelector<HTMLDivElement>('#grid')!
-let grid: SheetGrid | undefined
-const sheet = new Sheet('Sheet1')
-
-function mount(): void {
-  grid?.destroy()
-  grid = new SheetGrid({ container, sheet, width: 720, height: 400 })
-}
-mount()
-
-sheet.on('structure-change', () => mount()) // 行列插入/删除后重建
-sheet.insertRows(2, 1)
-```
+`SheetGrid` 监听 `structure-change` 并在当前表格上更新行列数、行高列宽、合并区和浮动图片。批量命令在批次结束时统一刷新。多实例切换时，对隐藏实例调用 `setVisible(false)`，切回时调用 `setVisible(true)` 同步积累的变更。
 
 ### undo 之后冻结、行高没有还原
 

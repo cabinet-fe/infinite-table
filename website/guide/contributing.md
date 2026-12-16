@@ -4,14 +4,7 @@
 
 ## 环境要求
 
-| 项         | 版本 / 说明                                                              |
-| ---------- | ------------------------------------------------------------------------ |
-| Bun        | `1.4.2`（根 `package.json` 的 `packageManager`）                         |
-| vite-plus  | `1.3.0`，提供 `vp build` / `vp test` / `vp check` / `vp lint` / `vp fmt` |
-| TypeScript | `~7.0.2`，`tsc -b` 只负责产出 `.d.ts`                                    |
-| Vitest     | `5.0.5`                                                                  |
-| happy-dom  | `^21.0.3`，仅按需在单测文件头启用                                        |
-| Node.js    | CI 发版链用 Node 24 + npm 11；日常开发不需要                             |
+使用根 `package.json` 的 `packageManager` 指定的 Bun 版本。执行 `bun install` 安装工作区依赖，`bun.lock` 锁定具体版本。库构建、消费验证和浏览器冒烟脚本还需要 Node.js，发版 CI 使用 Node.js 24 和 npm 11。
 
 ```bash
 git clone https://github.com/cabinet-fe/infinite-table.git
@@ -20,7 +13,7 @@ bun install
 ```
 
 ::: tip
-`bun install` 后，仓内包经 `exports` 的 `dev` 条件直接解析到各包 `src/index.ts`。测试与 playground 吃源码，不依赖先构建 dist。
+测试与 playground 通过内部包的 `dev` 条件加载 TypeScript 源码，安装依赖后即可运行。
 :::
 
 ## 目录结构
@@ -29,56 +22,50 @@ bun install
 infinitable/
 ├── packages/
 │   ├── render/          # 自研 canvas 渲染引擎：场景树、四层 canvas、失效、事件、canvas 池
-│   ├── grid/            # 共享网格内核：ScrollManager、虚拟窗口/二分命中、布局与主题投影、选区、浮动对象
+│   ├── protocol/        # 引擎装配、网格能力和插件的类型契约
+│   ├── grid/            # 共享网格内核：滚动、布局、选区、主题与插件管理
 │   ├── table/           # 表格引擎：ListTable、交互、编辑、主题、媒体、插件注册路径
 │   ├── formulas/        # 公式引擎：地址、tokenizer、Pratt parser、求值、内置函数、依赖图
-│   ├── plugins/         # 官方插件：EnginePlugin 契约 + chart / print / watermark
+│   ├── plugins/         # 图表解析器、打印与水印插件
 │   ├── pivot/           # 透视表引擎：PivotGrid 装配协议接入的领域引擎
 │   ├── sheet/           # 电子表格核心：Sheet/Workbook、命令、IO、SheetGrid 适配
-│   └── infinitable/     # 唯一 npm 发布包：re-export 五层 + ./sheet、./pivot 子路径
+│   └── infinitable/     # 唯一 npm 发布包：主入口、./sheet、./sheet/io、./pivot
 ├── apps/
-│   └── print-form-designer/  # 打印表单设计器：独立全栈应用（前端设计器 + Bun/bun:sqlite/Hono 后端）
+│   ├── print-form-designer/  # 打印表单设计器
+│   └── smart-table/          # 多维数据台（DataDesk）
 ├── playground/          # 应用：示例总览、架构与 API 边界、量化基准、冒烟自检
 ├── website/             # VitePress 文档站点
 ├── scripts/             # 依赖检查、导出检查、增量测试、发版脚本
+├── docs/                # 内部架构、模块设计与调研
 ├── agent-docs/          # 面向 agent 的 API 文档
 └── .agents/             # agent 入口、文档、技能
 ```
 
-依赖方向（源码级）：
-
-```text
-grid → render
-table → grid, render
-plugins → table, grid
-sheet → table, grid, formulas
-infinitable → render, grid, table, formulas, plugins, sheet
-playground → 各内部包源码
-```
-
-`render` 与 `grid` / `table` 只经 `RenderHost` 窄接口耦合；`formulas` 与 `grid` / `table` 互不依赖，求值接线在宿主侧。`packages/grid` 与 `packages/table` 禁止 import 任何 `@visactor/*`。
+内部包的依赖方向见[架构总览](/guide/architecture#九个包的职责与依赖)。
 
 ## 常用命令
 
-根 `package.json` 没有 `dev` 脚本；开发服务器在 `playground` 与 `website` 子包里。
+在仓库根目录执行下列命令。应用、示例和文档站各自提供开发服务器。
 
-| 命令                                | 作用                                                                                    |
-| ----------------------------------- | --------------------------------------------------------------------------------------- |
-| `bun run build`                     | `tsc -b` 产出类型，再对 `packages/*` 逐个 `vp build` 打包 dist                          |
-| `bun run test`                      | `vp test run`，跑全部单测与量化基准回归（吃 workspace 源码）                            |
-| `bun run test:changed`              | 按 git 改动映射受影响包，只跑相关测试                                                   |
-| `bun run check`                     | `vp check`：oxfmt + oxlint + tsgolint 类型检查三合一                                    |
-| `bun run lint`                      | `vp lint` + `bun run check:deps`                                                        |
-| `bun run fmt` / `bun run fmt:check` | 格式化写入 / 只检查                                                                     |
-| `bun run check:deps`                | 校验 `packages/grid` 与 `packages/table` 对 `@visactor/*` 零依赖                        |
-| `bun run check:exports`             | 空项目消费冒烟：校验各包 dist、类型树与 `./sheet` 子路径；**需先 build**                |
-| `bun run changeset`                 | changesets CLI（发版流程中不推荐交互式使用，见下文）                                    |
-| `bun run release`                   | 发版准备：检查 → changeset version + install → test/build/check:exports → commit → push |
-| `cd playground && bun run dev`      | 启动 playground（React + Vite MPA）                                                     |
-| `cd website && bun run dev`         | 启动 VitePress 文档站点                                                                 |
+| 命令                                                               | 作用                                                                                    |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `bun run build`                                                    | `tsc -b` 产出类型，再对 `packages/*` 逐个 `vp build` 打包 dist                          |
+| `bun run test`                                                     | `vp test run`，跑全部单测与量化基准回归（吃 workspace 源码）                            |
+| `bun run test:changed`                                             | 按 git 改动映射受影响包，只跑相关测试                                                   |
+| `bun run check`                                                    | `vp check`：oxfmt + oxlint + tsgolint 类型检查三合一                                    |
+| `bun run lint`                                                     | `vp lint` + `bun run check:deps`                                                        |
+| `bun run fmt` / `bun run fmt:check`                                | 格式化写入 / 只检查                                                                     |
+| `bun run check:deps`                                               | 校验 `packages/grid` 与 `packages/table` 对 `@visactor/*` 零依赖                        |
+| `bun run check:exports`                                            | 先构建再执行，验证各包产物、类型声明、四个发布入口及跨入口共享的引擎实例                |
+| `bun run changeset`                                                | changesets CLI（发版流程中不推荐交互式使用，见下文）                                    |
+| `bun run release`                                                  | 发版准备：检查 → changeset version + install → test/build/check:exports → commit → push |
+| `cd playground && bun run dev`                                     | 启动 playground（React + Vite MPA）                                                     |
+| `cd apps/print-form-designer && bun run dev`                       | 启动打印表单设计器的前后端                                                              |
+| `cd apps/smart-table && bun run dev`                               | 启动多维数据台的前后端                                                                  |
+| `bun run docs:dev` / `bun run docs:build` / `bun run docs:preview` | 开发、构建和预览 VitePress 文档站                                                       |
 
 ::: tip 收尾口径
-日常任务收尾跑 `bun run lint` + `bun run test:changed` 即可。全量 `bun run test` 留给发版前，由 `bun run release` 与发版流水线执行。
+日常任务交付前执行 `bun run lint` 和 `bun run test:changed`。`bun run release` 在本地执行全量测试，发版 CI 排除性能基准。
 :::
 
 ## 测试规范
@@ -95,7 +82,7 @@ happy-dom 比 jsdom 快；禁止改回全量 DOM 默认。
 
 - 测试解析一律走 `exports` 的 `dev` 条件，吃 workspace 源码，不吃可能陈旧的 `dist` 产物。
 - `fileParallelism: false`：量化基准需要独占 CPU，不要另行引入并行负载。
-- `bun run test:changed` 的映射规则：`packages/<pkg>/**` 只跑该包；`playground/**` 跑 playground；纯文档、`.agents/`、`agent-docs/`、`docs/` 跳过；根级文件（`bun.lock`、根 `package.json`、`vite.config.ts` 等）回退全量。跨包影响不在增量脚本职责内，发版前用全量兜底。
+- `bun run test:changed` 先按 `packages/<pkg>/`、`apps/<app>/` 和 `playground/` 选择测试范围，再跳过其余 Markdown、`.agents/`、`agent-docs/` 和 `docs/` 改动。根级配置或锁文件等改动触发全量测试。
 - 渲染相关行为除单测外，用浏览器冒烟验证：
 
 ```bash
@@ -106,12 +93,9 @@ node playground/scripts/smoke.mjs
 
 ## 包导出规范
 
-- 每个包 `src/index.ts` 是唯一公共入口，公共 API 从此处**显式具名导出**。
-- 禁止 `export *` 全量转售依赖包 API；旧 `src/vrender.ts` 的教训。
-- 每个包的 `exports` 条件为 `types` / `dev` / `import`：类型走 dist，仓内开发走 `src/index.ts`，发布消费走 dist。
-- 唯一发布包 `infinitable` 的 exports 只有主入口与 `./sheet` 子路径，产物自包含，不残留 `@infinitable/*` 裸导入。
-- `packages/infinitable/tests/public-surface.test.ts` 以显式快照冻结主入口与 `./sheet` 的导出符号集合。增删导出必须同步改快照。
-- 新增或改动导出后先 `bun run build`，再 `bun run check:exports`。后者以外部消费者姿态动态 import 各包 dist，校验产物文件、类型树无裸导入、`./sheet` 可无头建簿求值。
+- 各包从 `src/index.ts` 显式具名导出公共 API，禁止用 `export *` 转售依赖包。内部包提供 `types`、`dev` 和 `import` 条件。`@infinitable/sheet/io` 的开发入口是 `src/io.ts`。
+- 发布包 `infinitable` 提供 `types` 和 `import` 条件。主入口、`./sheet`、`./sheet/io` 和 `./pivot` 分别对应 `src/index.ts`、`src/sheet.ts`、`src/sheet-io.ts` 和 `src/pivot.ts`。详见[发布入口](/api/#发布入口)。
+- 增删导出时同步更新 `packages/infinitable/tests/public-surface.test.ts` 中对应入口的快照。执行 `bun run build` 后运行 `bun run check:exports`，验证 JS 和类型产物可由外部项目直接使用。
 - 通用工具优先取 `@cat-kit/core`；表格域专用工具出现时再议落地位置。
 
 ## 性能回归门禁

@@ -6,19 +6,20 @@
 
 ## 在整体架构中的位置
 
-formulas 与 `@infinitable/grid` / `@infinitable/table` **互不依赖**（渲染链与公式链正交）：grid/table 不知道公式存在，formulas 也不知道 canvas 存在。求值接线全部在宿主侧——仓库内唯一宿主是 `@infinitable/sheet` 的 `FormulaEngine` 适配层（`packages/sheet/src/core/formula-engine.ts`），它组合本包的 `DependencyGraph`（标脏闭包）与 `evaluate`（逐格求值），自己只做图簿联动编排与 `#CYCLE!` 递归护栏，见 [sheet.md](./sheet.md)。唯一外部依赖是 `@cat-kit/core`（peerDependency，`$n` 精确计算）。
+公式包通过 `FormulaResolver` 从宿主读取单元格，独立于 grid 和 table。工作簿的 [FormulaEngine](../packages/sheet/src/core/formula-engine.ts) 用 `DependencyGraph`、`evaluateAst` 和批内 `FormulaLookupCache` 编排重算与循环检测。DataDesk 的 [公式列](../apps/smart-table/src/domain/formula-column.ts) 将字段引用映射为坐标后调用 `evaluate`。精确计算使用 peer 依赖 `@cat-kit/core`。
 
 ```mermaid
 graph TD
     formulas["@infinitable/formulas（本包）<br/>解析 / 求值 / 49 内置函数 / 依赖图"]
     catkit["@cat-kit/core（$n 精确计算，peerDep）"]
-    sheet["@infinitable/sheet<br/>FormulaEngine 适配层（唯一宿主）"]
+    sheet["@infinitable/sheet<br/>FormulaEngine 适配层"]
+    smart["DataDesk 公式列"] --> formulas
     table["@infinitable/table（ListTable 引擎）"]
     grid["@infinitable/grid"]
     pivot["@infinitable/pivot"]
-    infinite["infinitable（发布包，钉进共享 engine chunk）"]
+    infinite["infinitable（发布包）"]
 
-    sheet -- "组合：graph 标脏 + evaluate + #CYCLE! 护栏" --> formulas
+    sheet -- "依赖图与 evaluateAst" --> formulas
     sheet --> table
     table --> grid
     pivot --> table
@@ -201,7 +202,7 @@ overrides.get(name.toUpperCase())  ??  registry.get(name.toUpperCase())
 
 ## 宿主接线：FormulaEngine（@infinitable/sheet）
 
-`FormulaEngine` 是 sheet 模型对本包的唯一消费层，**组合而非重建**——依赖索引用 `DependencyGraph`，求值用 `evaluate`，本层只做编排：
+`FormulaEngine` 使用 `DependencyGraph` 跟踪依赖，按批次创建 `FormulaLookupCache`，以 `evaluateAst` 对已解析的公式求值。
 
 | 编排职责 | 实现 | 本包对应能力 |
 | --- | --- | --- |

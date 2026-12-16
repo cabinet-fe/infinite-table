@@ -22,7 +22,7 @@ import { Sheet, SheetGrid, Workbook } from 'infinitable/sheet'
 
 - 发布包 `infinitable` 的主入口不转出 sheet API，必须走 `./sheet` 子路径。
 - 仓内对应 workspace 包是 `@infinitable/sheet`；下游用户只从 `infinitable/sheet` 导入。
-- 依赖方向：`sheet → table`、`sheet → grid`、`sheet → formulas`。`hucre` 只用于 xlsx 读写，随包依赖，不需要宿主单独安装。
+- `sheet` 依赖 `table`、`grid`、`protocol` 和 `formulas`。`infinitable/sheet/io` 单独引入用于 XLSX 读写的 `hucre`。
 - 不依赖 plugins。图表、水印、打印是官方插件（plugins 包），和 sheet 模型是两套能力。
 
 `Sheet`/`Workbook` 负责数据与命令；`SheetGrid` 负责画布渲染与交互。只要数据面时可以不创建 `SheetGrid`。
@@ -435,31 +435,17 @@ grid.setHighlightRanges([
 ### 实例方法与结构变更
 
 ```ts
-grid.getTable() // 底层 ListTable
+grid.getTable() // 返回 TableEngine
 grid.hitTestSheetAddr(x, y) // 容器内坐标 → 模型地址
 grid.updateTheme({}) // 运行时换肤，不重建网格
 grid.setVisible(false) // LRU 可见性：隐藏只置脏
 grid.applyAxisSizes('row', [2, 3]) // 模型尺寸覆盖即时落到引擎
 grid.setCellLink(addr, { url: 'https://example.com' })
 grid.insertCellImage(addr, { src: 'data:image/png;base64,...' })
-grid.release() // 销毁
+grid.destroy() // 页面卸载时释放资源
 ```
 
-行列插入/删除会发 `structure-change`，但引擎维度在构造期固定，`SheetGrid` 不会自动重建：
-
-```ts
-let grid: SheetGrid | undefined
-
-function mount(): void {
-  grid?.release()
-  grid = new SheetGrid({ container, sheet, width: 720, height: 400 })
-}
-
-mount()
-sheet.on('structure-change', () => mount())
-```
-
-`on('structure-change')` 通知后重新创建实例，模型里的冻结、合并、尺寸、选区会在构造期重新读取。
+行列插入或删除会触发 `structure-change`。`SheetGrid` 在当前实例上同步行列数、尺寸、合并区、浮动图片和选区。批量命令在批次结束时合并刷新。隐藏期间的变更在 `setVisible(true)` 时同步。
 
 ## 导入导出
 
@@ -589,16 +575,12 @@ sheet.on('history-change', ({ canUndo, canRedo }) => {
   redo.disabled = !canRedo
 })
 
-window.addEventListener('beforeunload', () => grid.release())
+window.addEventListener('beforeunload', () => grid.destroy())
 ```
 
 这个实例默认就是可编辑的：双击或按 Enter 进入文本编辑，提交后经命令系统写回 Sheet；公式格显示计算结果，进入编辑时显示 `=原文`。选区、填充柄、列宽/行高拖拽、冻结、合并、撤销/重做都由 SheetGrid 与引擎内置。
 
 ## 常见问题
-
-### 插入行/列后表格尺寸没有变化
-
-`SheetGrid` 的引擎维度在构造期固定，行列数变化不会自动重建。订阅 `structure-change`，销毁旧实例并重新 `new SheetGrid`。
 
 ### undo 之后冻结、行高没有还原
 

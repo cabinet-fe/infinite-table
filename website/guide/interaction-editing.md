@@ -5,7 +5,7 @@
 本页覆盖选区模型、滚动 API、右键事件、链接与图片点击、冻结与合并、行列 resize、填充柄事件，以及编辑器注册表与编辑会话。
 
 ::: tip 坐标系
-统一入口里有两个 `CellRef`：`infinitable` 的 `CellRef` 是 formulas 的 A1 引用（含绝对标记等字段）；数据格坐标请用 `GridCellRef`（`{ col, row }`，0 基）。本页所有格坐标示例都用 `GridCellRef`。
+表格坐标使用 `CellAddress`（`{ col, row }`，从 0 开始），公式的 A1 引用使用含绝对引用标记的 `CellRef`。
 :::
 
 ## 选区模型
@@ -80,7 +80,7 @@ const table = new ListTable({
 ### 程序化选区
 
 ```ts
-import { ListTable, type GridCellRef, type SelectionSnapshot } from 'infinitable'
+import { ListTable, type CellAddress, type SelectionSnapshot } from 'infinitable'
 
 const table = new ListTable({
   width: 720,
@@ -103,7 +103,7 @@ table.selectCells([
 
 const snapshot: SelectionSnapshot = table.getSelection()
 const copy = table.getSelectedCellRanges() // 段数组副本，start/end 保留方向
-const focus: GridCellRef | null = snapshot.focus
+const focus: CellAddress | null = snapshot.focus
 ```
 
 | 方法                                | 说明                                          |
@@ -150,7 +150,7 @@ table.applyExternalSelection(external)
 ## 滚动 API
 
 ```ts
-import { ListTable, type GridCellRef } from 'infinitable'
+import { ListTable } from 'infinitable'
 
 const container = document.querySelector<HTMLDivElement>('#table')!
 container.style.position = 'relative'

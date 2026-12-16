@@ -164,7 +164,8 @@ const table = new ListTable({
   },
   // 图片格：返回 URL 的格整格按图片渲染，不叠加文本
   resolveCellImage: (col, row) => (col === 5 ? imageUrl(`IMG-${row}`) : null),
-  plugins: [chartPlugin, watermark],
+  resolveCellChart: chartPlugin.resolveCellChart,
+  plugins: [watermark],
   hostOptions: { container },
 })
 
@@ -257,7 +258,7 @@ const scrollTable = new ListTable({
   rowCount: 400,
   rowHeight: 84,
   resolveDisplayValue: (col, row) => (col === 0 ? `地区-${row}` : ''),
-  plugins: [scrollChart],
+  resolveCellChart: scrollChart.resolveCellChart,
   hostOptions: { container: scrollContainer },
 })
 

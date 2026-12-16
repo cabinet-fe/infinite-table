@@ -413,5 +413,5 @@ host.resize(1024, 768)
 - `container` 未传即离屏模式；容器 `position: static` 会让绝对定位的 canvas 叠到容器之外，表现为空白。
 - `SceneNode.paint` 的 `ctx` 已平移到本节点局部原点并按 dpr 缩放，直接用局部坐标绘制即可。
 - `eventsTarget` 缺省取 `container`；离屏且未提供事件源时没有事件系统。
-- `ListTable` 的 ground/sky 整层绘制预留位应经 `table.setUnderlayPainter` / `table.setOverlayPainter` 挂接，不直接操作宿主建层。
+- 用 `table.registerPainter({ id, slot, paint })` 在 `ground` 或 `sky` 层绘制。`slot` 分别取 `'underlay'` 或 `'overlay'`，调用返回的注销函数可移除绘制器。
 :::

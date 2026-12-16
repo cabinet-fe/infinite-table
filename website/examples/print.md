@@ -9,7 +9,7 @@ import DemoBlock from '../.vitepress/theme/components/DemoBlock.vue'
 
 ## 在线演示
 
-下方表格与打印结果共用同一个 `PrintSource`。点「DOM 预览」可以不调起系统打印就查看分页结果；点「打印」会打开浏览器打印对话框。切换到「源码」可以直接查看这个演示的完整实现。
+下方表格与打印结果共用同一个 `GridReadView`。点「DOM 预览」可以不调起系统打印就查看分页结果；点「打印」会打开浏览器打印对话框。切换到「源码」可以直接查看这个演示的完整实现。
 
 <DemoBlock>
 
@@ -32,23 +32,7 @@ import DemoBlock from '../.vitepress/theme/components/DemoBlock.vue'
 
 ## 数据源设计
 
-print 插件不直接读取 `ListTable`，而是消费一个窄接口 `PrintSource`：
-
-```ts
-interface PrintSource {
-  name: string
-  rowCount: number
-  colCount: number
-  rowHeight(row: number): number
-  colWidth(col: number): number
-  merges(): readonly CellRange[]
-  cellValue(col: number, row: number): unknown
-  cellStyle(col: number, row: number): CellStyle | undefined
-  displayValue(col: number, row: number): unknown
-}
-```
-
-行高、列宽单位都是 px（96dpi），与引擎的行列尺寸同口径。`cellValue` 是分组换页和页级聚合的原始值口径；`displayValue` 是页面渲染口径。屏上表格与打印可以共用同一组取值函数。
+打印插件通过 [GridReadView](/api/plugins#数据源) 读取表格数据。行高与列宽单位为 px（96dpi）。`getCellValue` 提供分组换页和页级聚合使用的原始值，`getCellText` 返回页面要展示的文本。
 
 ## HTML 与容器
 
@@ -83,7 +67,7 @@ import {
   ListTable,
   type CellStyle,
   type PrintConfig,
-  type PrintSource,
+  type GridReadView,
 } from 'infinitable'
 
 const ROW_COUNT = 61
@@ -127,16 +111,16 @@ function cellStyle(col: number, row: number): CellStyle | undefined {
 }
 
 // 1) 打印数据源：60 行数据 + 1 行合并表头
-const source: PrintSource = {
+const source: GridReadView = {
   name: '2026 Q3 销售明细',
   rowCount: ROW_COUNT,
   colCount: COL_COUNT,
-  rowHeight: () => ROW_HEIGHT,
-  colWidth: (col) => COL_WIDTHS[col] ?? 100,
-  merges: () => [{ startCol: 0, startRow: 0, endCol: 4, endRow: 0 }],
-  cellValue,
-  cellStyle,
-  displayValue: cellValue,
+  getRowHeight: () => ROW_HEIGHT,
+  getColWidth: (col) => COL_WIDTHS[col] ?? 100,
+  getMergeRanges: () => [{ startCol: 0, startRow: 0, endCol: 4, endRow: 0 }],
+  getCellValue: cellValue,
+  getCellStyle: cellStyle,
+  getCellText: (col, row) => String(cellValue(col, row) ?? ''),
 }
 
 // 2) 打印配置：A4 纵向、固定边距、宽度自适应、重复表头、按地区换页
@@ -162,7 +146,7 @@ const config: PrintConfig = {
 
 const printPlugin = createPrintPlugin({ source, config })
 
-// 3) 屏上只读预览表：与打印共用同一个 PrintSource
+// 3) 屏上只读预览表：与打印共用同一个 GridReadView
 const container = document.querySelector<HTMLDivElement>('#table')!
 const table = new ListTable({
   width: 800,
@@ -170,16 +154,14 @@ const table = new ListTable({
   columns: COL_WIDTHS.map((width) => ({ title: '', width })),
   rowCount: ROW_COUNT,
   rowHeight: ROW_HEIGHT,
-  resolveDisplayValue: (col, row) => String(cellValue(col, row) ?? ''),
-  resolveCellStyle: (col, row) => cellStyle(col, row) ?? null,
+  resolveDisplayValue: source.getCellText,
+  resolveCellStyle: (col, row) => source.getCellStyle(col, row) ?? null,
   showColHeader: false,
   showRowHeader: false,
-  // print 插件 mount 没有表侧副作用；注册在这里只为演示插件装配路径
-  plugins: [printPlugin],
   hostOptions: { container },
 })
 
-table.setMergeCells(source.merges())
+table.setMergeCells(source.getMergeRanges())
 table.setFrozenRowCount(HEADER_REPEAT_ROWS)
 
 container.addEventListener(
@@ -286,17 +268,17 @@ headerFooter: {
 
 支持的占位符：
 
-| 占位符          | 含义                            |
-| --------------- | ------------------------------- |
-| `{page}`        | 当前页码，从 1 开始             |
-| `{pageCount}`   | 总页数                          |
-| `{date}`        | 本地日期，`yyyy-MM-dd`          |
-| `{time}`        | 本地时间，`HH:mm`               |
-| `{title}`       | 标题，缺省取 `PrintSource.name` |
-| `{pageSum:COL}` | 本页数据行在指定列上的数值合计  |
-| `{pageAvg:COL}` | 本页平均值                      |
-| `{pageMax:COL}` | 本页最大值                      |
-| `{pageMin:COL}` | 本页最小值                      |
+| 占位符          | 含义                             |
+| --------------- | -------------------------------- |
+| `{page}`        | 当前页码，从 1 开始              |
+| `{pageCount}`   | 总页数                           |
+| `{date}`        | 本地日期，`yyyy-MM-dd`           |
+| `{time}`        | 本地时间，`HH:mm`                |
+| `{title}`       | 标题，缺省取 `GridReadView.name` |
+| `{pageSum:COL}` | 本页数据行在指定列上的数值合计   |
+| `{pageAvg:COL}` | 本页平均值                       |
+| `{pageMax:COL}` | 本页最大值                       |
+| `{pageMin:COL}` | 本页最小值                       |
 
 `COL` 是 0 起列索引。聚合只统计本页数据行里的有限数值，非数值项会被过滤；`pageSum` 空集为 `0`，`pageAvg` / `pageMax` / `pageMin` 空集为空串。未识别的 `{...}` 原样保留，宿主自定义文案不会被清空。
 
@@ -353,13 +335,13 @@ headerRepeatRows: 1, // 21 > 1，合法
 否则会抛 `fixrows 分页必须配置 fixRows（每页总行数，含重复表头行）` 或 `fixRows（N）必须大于 headerRepeatRows（M）`。
 :::
 
-- **把 mm 再换算一次**：`PrintSource` 的行高/列宽已经是 px（96dpi），纸张 mm 到 px 的换算由内核完成。宿主不要二次换算。
-- **`headerRepeatRows` 取错来源**：它取的是 `PrintSource` 的前 N 行，不是屏上 `columns` 的表头。报表表头必须作为源表的前几行存在。
-- **用显示值判断分组**：`groupBreakBy` 按 `cellValue` 原始值判定，显示链（格式、前缀、百分号）不影响换页。
+- **把 mm 再换算一次**：`GridReadView` 的行高/列宽已经是 px（96dpi），纸张 mm 到 px 的换算由内核完成。宿主不要二次换算。
+- **`headerRepeatRows` 取错来源**：它取的是 `GridReadView` 的前 N 行，不是屏上 `columns` 的表头。报表表头必须作为源表的前几行存在。
+- **用显示值判断分组**：`groupBreakBy` 按 `getCellValue` 原始值判定，显示链（格式、前缀、百分号）不影响换页。
 - **在服务端调用 `print`**：`print` / `openPreview` 需要浏览器 DOM，SSR 场景只能消费 `paginate` / `buildDocumentHtml`。
 - **自己写 iframe 用 `display: none`**：部分 WebKit 版本会打印空白。插件的实现是离屏定位而不是隐藏，自己实现时要避开 `display: none` 和 `visibility: hidden`。
 - **打印完后立即移除 iframe**：Firefox / Safari 的 `print()` 是异步返回的，立刻移除会截断打印任务。插件交给 `afterprint` 和兜底定时器清理。
-- **以为浮动图会打印**：`PrintSource` 只提供表格值、样式、合并和行列几何，浮动图片不进入打印输出。
+- **图片输出**：格内图片通过 `GridReadView.getCellImage` 提供，浮动图片独立于单元格。
 - **`{pageSum:3}` 列索引写成 1 起**：列索引从 0 开始，写错列会聚合到别的列或返回空集。
 - **打开预览后不关闭**：每个预览页是一个独立 iframe。宿主切换页面或销毁表格时要调用 `preview.close()`。
 

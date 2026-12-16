@@ -1344,7 +1344,7 @@ const grid = new SheetGrid({
 })
 
 grid.getTable() // 底层 ListTable
-grid.release() // 销毁并解绑事件
+grid.destroy() // 销毁并解绑事件
 ```
 
 ### 配置
@@ -1495,18 +1495,18 @@ interface SheetGridEditorsOptions {
 
 ### 方法
 
-| 方法                                            | 说明                                            |
-| ----------------------------------------------- | ----------------------------------------------- |
-| `getTable(): ListTable`                         | 底层引擎实例（调试 / 测试）                     |
-| `hitTestSheetAddr(x, y): CellAddress \| null`   | 容器内相对坐标 → 模型地址；行列头返回 `null`    |
-| `setSelectionAnchor(addr \| null)`              | 设置选区锚点标记（引用拾取），纯视图态          |
-| `setHighlightRanges(items)`                     | 设置公式引用染色框；空数组清除，纯视图态        |
-| `updateTheme(override)`                         | 运行时深覆盖主题并重绘，不重建网格              |
-| `setVisible(on)`                                | 隐藏时只置脏；激活时全量同步                    |
-| `applyAxisSizes(axis, indexes)`                 | 把模型行列尺寸同步到引擎（右键数值写入路径）    |
-| `setCellLink` / `getCellLink` / `clearCellLink` | 透传模型链接命令                                |
-| `insertCellImage` / `removeCellImage`           | 透传模型嵌入图命令                              |
-| `release()`                                     | 解绑事件、断开 ResizeObserver、销毁底层表；幂等 |
+| 方法                                            | 说明                                                   |
+| ----------------------------------------------- | ------------------------------------------------------ |
+| `getTable(): TableEngine`                       | 获取底层表格引擎的公共接口                             |
+| `hitTestSheetAddr(x, y): CellAddress \| null`   | 容器内相对坐标 → 模型地址；行列头返回 `null`           |
+| `setSelectionAnchor(addr \| null)`              | 设置选区锚点标记（引用拾取），纯视图态                 |
+| `setHighlightRanges(items)`                     | 设置公式引用染色框；空数组清除，纯视图态               |
+| `updateTheme(override)`                         | 运行时深覆盖主题并重绘，不重建网格                     |
+| `setVisible(on)`                                | 隐藏时只置脏；激活时全量同步                           |
+| `applyAxisSizes(axis, indexes)`                 | 把模型行列尺寸同步到引擎（右键数值写入路径）           |
+| `setCellLink` / `getCellLink` / `clearCellLink` | 透传模型链接命令                                       |
+| `insertCellImage` / `removeCellImage`           | 透传模型嵌入图命令                                     |
+| `destroy()`                                     | 解绑事件、断开 ResizeObserver 并销毁底层表，可重复调用 |
 
 内建交互：
 
@@ -1514,10 +1514,6 @@ interface SheetGridEditorsOptions {
 - 滚轮：Shift + `deltaY` 转横向；原生滚动条档下滚轮接线整体让位。
 - 容器 resize 采用 100 ms 尾部防抖，原地调整尺寸，不重建实例。
 
-::: warning 结构变化需重建
-`structure-change`（行列插入 / 删除）超出引擎适配面的能力：`SheetGrid` 不处理结构重建（可见实例忽略该事件，隐藏实例置脏）。宿主需要在结构变化后销毁并重新创建 `SheetGrid`。
-:::
+- 收到 `structure-change` 时，`SheetGrid` 原地同步行列数、尺寸、合并区和浮动图片。批量命令在批次结束时合并刷新，隐藏实例在恢复可见时同步。
 
-::: details 未从公共入口导出的内部符号
-`SHEET_TEXT_EDITOR`、`SHEET_GRID_THEME`、`SHEET_DEFAULT_ROW_HEIGHT`、`SHEET_DEFAULT_COL_WIDTH`、`sanitizeSnapshotMerges`、`formatByNumFmt`、`mergeCellStyle`、`rangeContainsRange` 均为包内实现细节。顶层导出面以本页所列符号为准。
-:::
+`infinitable/sheet` 还导出 `SHEET_DEFAULT_ROW_HEIGHT`、`SHEET_DEFAULT_COL_WIDTH`、`formatByNumFmt` 与 `sheetStyleToEngineStyle`，可用于打印和自定义显示。

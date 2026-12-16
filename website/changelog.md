@@ -1,6 +1,16 @@
 # 更新日志
 
-当前版本 **0.3.4**。完整、逐提交的变更记录见 [`packages/infinitable/CHANGELOG.md`](https://github.com/cabinet-fe/infinite-table/blob/main/packages/infinitable/CHANGELOG.md)。
+完整变更记录见 [infinitable 发布日志](https://github.com/cabinet-fe/infinite-table/blob/main/packages/infinitable/CHANGELOG.md)。
+
+## 0.4.x
+
+### 0.4.0
+
+- 新增 [透视表引擎](/guide/pivot)，电子表格的 XLSX 和 CSV 读写移至 `infinitable/sheet/io`。详见[发布入口](/api/#发布入口)。
+- [ListTable](/api/list-table) 支持底部冻结行、列头交互热区、逐行高度和局部刷新。表格坐标类型统一为 `CellAddress`。
+- [引擎插件](/guide/plugin-development) 通过 `registerPainter` 注册绘制器，通过 `capabilities` 读取可选网格能力。`use` 返回卸载函数，也可以调用 `unuse`。
+- [图表](/examples/chart) 改用 `resolveCellChart`，打印通过 [GridReadView](/api/plugins#数据源) 或挂载引擎取数。
+- 公式求值支持工作簿级自定义函数和批内查找缓存。
 
 ## 0.3.x
 

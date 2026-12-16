@@ -302,7 +302,7 @@ const grid = new SheetGrid({
 })
 
 window.addEventListener('beforeunload', () => {
-  grid.release()
+  grid.destroy()
 })
 ```
 

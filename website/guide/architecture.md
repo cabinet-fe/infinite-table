@@ -9,9 +9,9 @@ infinitable 是一个库，不是应用框架。它负责把数据渲染成 canv
 - **表格渲染**：四层 canvas（`ground` / `body` / `media` / `sky`）、虚拟滚动窗口、行带增量失效、冻结与合并单元格、文本溢出。
 - **交互与编辑**：选区、填充柄、hover、行列 resize、键盘导航、触控惯性滚动、编辑器注册表、单元格超链接、浮动对象。
 - **公式与电子表格**：A1 地址解析、公式求值、依赖图增量重算、`Sheet` / `Workbook` 模型、命令与撤销、xlsx/csv 导入导出。
-- **插件与扩展**：图表、打印、水印，以及宿主自写插件；官方能力和用户扩展走同一条注册路径。
+- **插件与扩展**：水印与打印共享引擎装配协议，单元格图表通过表格的媒体解析器接入。
 
-下游产品（例如 ultra-ui）在自己的页面里消费这些能力。仓库内的 `playground` 是库的示例与基准应用，用于示例、架构与 API 边界总览、量化基准和冒烟自检，不进入任何发布的包；另有独立全栈应用 `apps/print-form-designer`（打印表单设计器：前端设计器 + Bun/bun:sqlite/Hono 后端）。
+`playground` 用于演示、基准和冒烟自检。仓库还包含打印表单设计器 `apps/print-form-designer` 和多维数据台 `apps/smart-table` 两个全栈应用，以及 `website` 文档站。
 
 ```mermaid
 flowchart LR
@@ -27,15 +27,15 @@ flowchart LR
 
 ### 技术栈
 
-| 层                                   | 选型                                                    | 说明                                      |
-| ------------------------------------ | ------------------------------------------------------- | ----------------------------------------- |
-| 语言 / runtime                       | TypeScript 7（tsgo 原生编译器）、ESM only、浏览器 + bun | `strict: true`                            |
-| 构建 / 包管理                        | bun 1.4.2 workspaces + vite-plus 1.3.0                  | 内含 rolldown-vite、oxlint、oxfmt、vitest |
-| 渲染                                 | 自研 `@infinitable/render`（canvas 2d、多区域失效）     | 不依赖 vrender 系列                       |
-| 工具库                               | `@cat-kit/core`                                         | 公式引擎精确计算依赖 `$n`                 |
-| 测试                                 | vitest                                                  | 浏览器行为用冒烟自检                      |
-| 应用 UI（playground）                | React + shadcn/ui + Tailwind CSS                        | 不进入任何 `packages/`                    |
-| 应用后端（apps/print-form-designer） | Bun + bun:sqlite + Hono                                 | 打印表单设计器全栈应用的后端              |
+| 层                    | 选型                                                    | 说明                           |
+| --------------------- | ------------------------------------------------------- | ------------------------------ |
+| 语言 / runtime        | TypeScript 7（tsgo 原生编译器）、ESM only、浏览器 + bun | `strict: true`                 |
+| 构建 / 包管理         | Bun workspaces + vite-plus                              | 工具版本见根 `package.json`    |
+| 渲染                  | 自研 `@infinitable/render`（canvas 2d、多区域失效）     | 不依赖 vrender 系列            |
+| 工具库                | `@cat-kit/core`                                         | 公式求值与透视聚合使用精确计算 |
+| 测试                  | vitest                                                  | 浏览器行为用冒烟自检           |
+| 应用 UI（playground） | React + shadcn/ui + Tailwind CSS                        | 不进入任何 `packages/`         |
+| 应用后端（`apps/*`）  | Bun + bun:sqlite + Hono                                 | 各应用独立启动                 |
 
 ### 为什么是重写而非改造
 
@@ -52,17 +52,17 @@ flowchart LR
 
 ## 九个包的职责与依赖
 
-| 包                      | 职责                                                                                                                  | 主要入口                            |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `@infinitable/render`   | canvas 渲染引擎：场景树、四层 canvas、多 region 失效、federated 事件、帧调度、`RenderHost` 窄接口                     | `packages/render/src/index.ts`      |
-| `@infinitable/grid`     | 共享网格内核：`ScrollManager`、行列前缀和/虚拟窗口/二分命中、布局与主题投影、选区状态、共享边、cell-range、浮动对象层 | `packages/grid/src/index.ts`        |
-| `@infinitable/protocol` | 引擎装配协议契约包（纯类型、零运行时）：`EngineAssembly` 中立本体、`EngineReadView` 读取面、`EnginePlugin` 插件契约   | `packages/protocol/src/index.ts`    |
-| `@infinitable/table`    | 表格引擎：`ListTable` 主体与装配、交互、编辑、合并、媒体、插件注册路径（实现中立本体，承载 `TableEngine` 领域面）     | `packages/table/src/index.ts`       |
-| `@infinitable/formulas` | 公式引擎：地址与错误码、tokenizer、Pratt parser、`evaluate`、49 个内置函数、依赖图、容错引用扫描、引用平移            | `packages/formulas/src/index.ts`    |
-| `@infinitable/plugins`  | 官方插件：`EnginePlugin` 契约转出 + chart / print / watermark 插件工厂                                                | `packages/plugins/src/index.ts`     |
-| `@infinitable/pivot`    | 透视表引擎：`PivotGrid` 装配协议接入的领域引擎（行维度树形布局 × 多级列头 × 度量聚合）                                | `packages/pivot/src/index.ts`       |
-| `@infinitable/sheet`    | 电子表格核心：`Sheet` / `Workbook` 模型、命令与撤销、xlsx/csv IO、`SheetGrid` 适配层                                  | `packages/sheet/src/index.ts`       |
-| `infinitable`           | 唯一 npm 发布包：主入口 re-export 六层公共 API，`./sheet` 子路径导出电子表格核心，`./pivot` 子路径导出透视表引擎      | `packages/infinitable/src/index.ts` |
+| 包                      | 职责                                                                                                                  | 主要入口                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `@infinitable/render`   | canvas 渲染引擎：场景树、四层 canvas、多 region 失效、federated 事件、帧调度、`RenderHost` 窄接口                     | `packages/render/src/index.ts`   |
+| `@infinitable/grid`     | 共享网格内核：`ScrollManager`、行列前缀和/虚拟窗口/二分命中、布局与主题投影、选区状态、共享边、cell-range、浮动对象层 | `packages/grid/src/index.ts`     |
+| `@infinitable/protocol` | 引擎装配与插件类型契约，含 `EngineAssembly`、`EngineCapabilities`、`GridReadView` 和 `EnginePlugin`                   | `packages/protocol/src/index.ts` |
+| `@infinitable/table`    | 表格引擎：`ListTable` 主体与装配、交互、编辑、合并、媒体、插件注册路径（实现中立本体，承载 `TableEngine` 领域面）     | `packages/table/src/index.ts`    |
+| `@infinitable/formulas` | 公式引擎：地址与错误码、tokenizer、Pratt parser、`evaluate`、49 个内置函数、依赖图、容错引用扫描、引用平移            | `packages/formulas/src/index.ts` |
+| `@infinitable/plugins`  | 官方插件：`EnginePlugin` 契约转出 + chart / print / watermark 插件工厂                                                | `packages/plugins/src/index.ts`  |
+| `@infinitable/pivot`    | 透视表引擎：`PivotGrid` 装配协议接入的领域引擎（行维度树形布局 × 多级列头 × 度量聚合）                                | `packages/pivot/src/index.ts`    |
+| `@infinitable/sheet`    | 电子表格核心：`Sheet` / `Workbook` 模型、命令与撤销、xlsx/csv IO、`SheetGrid` 适配层                                  | `packages/sheet/src/index.ts`    |
+| `infinitable`           | 唯一 npm 发布包，主入口聚合六个内部包，另提供 `./sheet`、`./sheet/io`、`./pivot`                                      | [四个发布入口](/api/#发布入口)   |
 
 ```mermaid
 graph TD
@@ -75,12 +75,12 @@ graph TD
   infinitable --> pivot
   infinitable --> protocol
   grid --> render
-  protocol --> grid
+  grid --> protocol
   protocol --> render
   table --> grid
   table --> render
   table --> protocol
-  plugins --> table
+  plugins --> render
   plugins --> grid
   plugins --> protocol
   sheet --> table
@@ -88,20 +88,17 @@ graph TD
   sheet --> formulas
   sheet --> protocol
   pivot --> table
+  pivot --> grid
   pivot --> protocol
 ```
 
-依赖方向是单向的：
+图中箭头表示包之间的直接依赖，含类型依赖和发布包的构建依赖。
 
-- `render` 不知道 `grid` / `table` 的存在，只暴露渲染宿主、层句柄、场景树和失效类型。
-- `grid` 只依赖 `render`；`protocol` 是纯类型契约包（零运行时），只依赖 `grid` 与 `render` 的类型——装配契约只有一个家，不消费 `TableEngine` 的引擎与协议插件无需依赖 `table`；`table` 依赖 `grid`、`render` 与 `protocol`，不依赖 `formulas`，表格只负责显示模型给出的值。
-- `formulas` 不依赖 `grid` / `table`，求值所需的取值能力由宿主以 `FormulaResolver` 形式注入。
-- `plugins` 依赖 `protocol` 契约包的 `EnginePlugin` 契约（挂载参数为 `EngineAssembly` 装配协议面），官方插件与用户插件使用同一个挂载路径。插件按挂载点分三类：协议插件（watermark / print——任意引擎可挂）、领域面插件（chart——经构造缝注入 table 引擎）、注册表插件（编辑器 / 公式函数 / 媒体解析器）。
-- `sheet` 同时依赖 `table`、`grid` 和 `formulas`：模型负责单元格存储与命令，公式门面负责图簿联动和增量重算，`SheetGrid` 把 `Sheet` 适配成 `ListTable` 的数据模型。
-- `pivot` 依赖 `table` 与 `protocol`：`PivotGrid` 内部构造 `ListTable` 并以 `TableEngine` 协议面持有，维度/度量聚合是包内领域状态机；对外实现 `EngineAssembly` 转发面，协议插件（水印、打印）挂本引擎即生效。
-- `infinitable` 只是发布层，构建时聚合八个内部包产物，引擎实现跨入口共享；不做二次 API 扩张。
-
-外部依赖中，`@cat-kit/core` 是公式精确计算的运行时依赖，`chart.js` 由图表插件动态加载，`hucre` 用于 sheet 的 xlsx 导出，React 技术栈只属于 playground。
+- `protocol` 仅引用 `render` 的类型。`grid` 实现插件管理和绘制器注册，`table` 承担显示、编辑与交互。
+- `formulas` 由宿主提供 `FormulaResolver` 读取数据。`sheet` 将公式求值和增量重算接入工作簿，`SheetGrid` 把 `Sheet` 适配成 `ListTable` 的数据模型。
+- `pivot` 负责维度与度量聚合，`PivotGrid` 通过 `TableEngine` 复用表格的渲染和交互能力。
+- `plugins` 中的水印、打印经 `EnginePlugin` 挂载，图表工厂提供格内媒体解析器。图表首次出图时动态加载 Chart.js。
+- `infinitable` 构建时聚合八个内部包，跨入口共享 `render`、`grid` 和 `table` 的实现。`@cat-kit/core` 是 peer 依赖，XLSX 读写依赖 `hucre`，由 `infinitable/sheet/io` 引入。
 
 ## 四层 canvas
 
@@ -178,32 +175,13 @@ export interface LayerHandle {
 
 ## 插件机制
 
-插件契约很小：
+`ListTable`、`SheetGrid` 和 `PivotGrid` 都实现 `EngineAssembly`。插件可以通过 `registerPainter` 注册绘制器，通过 `capabilities` 读取引擎提供的网格能力。
 
-```ts
-export interface EnginePlugin {
-  readonly name: string
-  mount(engine: EngineAssembly): void
-  unmount?(engine: EngineAssembly): void
-}
-```
+- 水印通过 `registerPainter` 在 `overlay` 槽绘制。多个绘制器按 `order` 和注册顺序叠加，各自持有注销函数。
+- 打印优先使用显式传入的 `GridReadView`，缺省时读取挂载引擎的 `capabilities.gridRead`。
+- 图表通过 `ListTableOptions.resolveCellChart` 接入单元格媒体管线。传入 `createChartPlugin` 返回的 `resolveCellChart` 即可。
 
-挂载参数是 `EngineAssembly` 引擎装配协议面——渲染宿主、数据面、主题、painter 槽位、插件槽位与生命周期的组合面，不是 `ListTable` 具体类型。`ListTable` 与 pivot 引擎 `PivotGrid` 等平级引擎都实现该面，只依赖协议面的插件（watermark、print）跨引擎挂载即生效。
-
-注册方式有两种：
-
-- `new ListTable({ plugins: [...] })`：插件在首次场景重建之前挂载，渲染接线参与首帧。
-- `table.use(plugin)`：运行时挂载，适合动态启停；晚挂载的插件需要自己触发必要的重建。
-
-`destroy()` 时按注册的逆序调用 `unmount`。
-
-官方插件都是 `createXxxPlugin` 工厂返回的对象，同时实现 `EnginePlugin` 和运行时 handle：
-
-- `createWatermarkPlugin` 挂载时经协议面 `setOverlayPainter` 挂在 `sky` 层最顶；需要位于内容之下的衬底水印时，宿主自行使用 `setUnderlayPainter` 挂到 `ground` 层。
-- `createPrintPlugin` 挂载时仅记录引擎，能力经 handle 方法消费；供数可经 `createEnginePrintSource` 从引擎的导出读取面（`engine.read`）适配。
-- `createChartPlugin` 需要表格领域能力，内部把挂载参数收窄为 `ListTable`：挂载时把「格 → 图表媒体」的解析器写入 `chartMediaResolver` 预留位，位图经 `media` 层上屏。
-
-表格引擎还预留了几个扩展位，用户插件可以直接使用：`chartMediaResolver`、`setUnderlayPainter`、`setOverlayPainter`、`table.floatObjects`。官方能力与用户扩展因此走同一条路径，不需要为官方功能开特例。
+注册、卸载和自定义绘制的完整示例见[插件开发](/guide/plugin-development)。
 
 ## 公式引擎边界
 
@@ -221,13 +199,11 @@ export interface EnginePlugin {
 
 ## sheet 包定位
 
-`@infinitable/sheet` 不是插件，而是电子表格核心：
+`@infinitable/sheet` 负责电子表格模型与视图适配。
 
 - 提供 `Sheet` 单表模型、`Workbook` 多表簿、`FormulaEngine` 公式门面、`HistoryManager` 撤销栈、命令族、xlsx/csv 导入导出、快照与替换。
 - 提供 `SheetGrid` 适配层，把 `Sheet` 包装成 `ListTable` 可消费的 `TableModel`，同时保留公式显示值、数字格式、样式池、合并、冻结、图片与超链接等电子表格语义。
-- 依赖 `table`、`grid` 与 `formulas`；引擎不知道 sheet 的存在。
-- 原先位于 plugins 包的 sheet 插件族已整体迁入本包，`createSheetPlugin` 已删除。
-- 发布时通过 `infinitable/sheet` 子路径导出，主入口不转售 sheet 符号。
+- 发布包通过 `infinitable/sheet` 导出模型、命令与视图，`infinitable/sheet/io` 提供 XLSX 与 CSV 导入导出和快照替换。
 
 需要无 UI 的数据面时直接用 `Sheet` / `Workbook`；需要画布渲染与交互时用 `SheetGrid` 装配，而不是自己把 sheet 模型接到 `ListTable` 上。
 

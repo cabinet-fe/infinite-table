@@ -151,7 +151,7 @@ host.createLayer({ kind: 'sky', consumption: 'always-full' })
 
 ### ground
 
-`ground` 是 underlay painter 预留层，首次调用 `setUnderlayPainter` 时才惰性创建。它只响应 `band` / `full`；当前引擎不在这层绘制网格线或斑马纹，单元格背景和边框由 `body` 层的 `CellNode` 绘制。
+首次调用 `registerPainter` 注册 `underlay` 绘制器时，引擎创建 `ground` 层。它只响应 `band` 和 `full`，单元格背景和边框由 `body` 层的 `CellNode` 绘制。
 
 ### body
 

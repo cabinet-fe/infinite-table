@@ -55,11 +55,20 @@ export interface ListTableOptions {
   resolveDisplayValue?: ResolveDisplayValue
   resolveCellStyle?: (col: number, row: number) => CellStyle | null
   resolveCellRenderer?: (col: number, row: number) => CellRenderer | null
+  resolveColHeaderRenderer?: (col: number) => CellRenderer | null
+  resolveColHeaderStyle?: ResolveColHeaderStyle
+  resolveColHeaderRegions?: ResolveColHeaderRegions
+  resolveBottomCellRenderer?: ResolveBottomCellRenderer
+  resolveBottomCellStyle?: ResolveBottomCellStyle
+  resolveBottomRowHeaderRenderer?: ResolveBottomRowHeaderRenderer
+  resolveBottomRowHeaderStyle?: ResolveBottomRowHeaderStyle
+  resolveCellChart?: (col: number, row: number) => CellChartMedia | null | undefined
   resolveCellImage?: (col: number, row: number) => string | null | undefined
   resolveCellImageFit?: (col: number, row: number) => 'fill' | 'contain' | null | undefined
   resolveCellLink?: (col: number, row: number) => CellLink | null | undefined
   resolveCellImageLink?: (col: number, row: number) => string | null | undefined
   openCellLinkOnClick?: boolean
+  openCellLink?: (url: string) => void
   resolveEditable?: (col: number, row: number) => boolean
   editCellOnEnter?: boolean
   editorRegistry?: EditorRegistry
@@ -68,8 +77,14 @@ export interface ListTableOptions {
   imageServiceOptions?: ImageServiceOptions
   frozenColCount?: number
   frozenRowCount?: number
+  frozenBottomRowCount?: number
+  bottomRowHeight?: number
   mergeCells?: readonly CellRange[]
   rowHeight?: number
+  rowHeights?:
+    | ReadonlyMap<number, number>
+    | Iterable<readonly [number, number]>
+    | Record<number, number>
   defaultColWidth?: number
   headerHeight?: number
   rowHeaderWidth?: number
@@ -78,51 +93,62 @@ export interface ListTableOptions {
   host?: RenderHost
   hostOptions?: Omit<RenderHostOptions, 'width' | 'height'>
   doc?: CanvasDocSource
+  pointerEventHost?: PointerEventHost
+  resolveDevicePixelRatio?: () => number
   theme?: ThemeOverride
   plugins?: readonly EnginePlugin[]
   canResizeCol?: (col: number) => boolean
   canResizeRow?: (row: number) => boolean
   ctrlMultiSelect?: boolean
+  interactiveSelection?: boolean
+  fillHandle?: boolean
   scrollbar?: boolean | ScrollbarOptions
   overscanRows?: number
   overscanCols?: number
-  resolveShiftSelectAnchor?: (target: GridCellRef) => GridCellRef | null | undefined
+  resolveShiftSelectAnchor?: (target: CellAddress) => CellAddress | null | undefined
   resolveColTitle?: (col: number) => string
 }
 ```
 
-> 展示用签名把 grid 内部的格坐标 `CellRef` 写成了统一入口别名 `GridCellRef`；`ImageServiceOptions` 未作为公共类型导出，字段见下方媒体表。
+> `ImageServiceOptions` 和 `PointerEventHost` 的类型可分别从 `ListTableOptions['imageServiceOptions']` 和 `ListTableOptions['pointerEventHost']` 推导。
 
 ### 数据与渲染 hook
 
-| 参数                  | 类型                                 | 默认 | 说明                                                                                              |
-| --------------------- | ------------------------------------ | ---- | ------------------------------------------------------------------------------------------------- |
-| `columns`             | `ColumnDefine[]`                     | 必填 | 列平面；列数等于数组长度。升级到 `setColCount` 时该数组原地增删                                   |
-| `records`             | `readonly DataRecord[]`              | —    | 数组形态数据；行数取 `records.length`                                                             |
-| `rowCount`            | `number`                             | `0`  | 纯 hook 形态的行数兜底。有 `records` 时以数组长度为准；模型形态取 `max(model.rowCount, rowCount)` |
-| `model`               | `TableModel`                         | —    | 模型直挂形态；给出后基础值一律走模型，优先于 `records`                                            |
-| `resolveDisplayValue` | `(col, row, value) => string`        | —    | 取值管线末端的显示文本 hook，可与任一数据形态叠加                                                 |
-| `resolveCellRenderer` | `(col, row) => CellRenderer \| null` | —    | 返回渲染器即接管该格内容绘制；`null` 走内置 `cellType`                                            |
-| `resolveColTitle`     | `(col) => string`                    | —    | 列定义未给 `title` 的列（如 `setColCount` 增出的列）的标题源；未配置时为空串                      |
+| 参数                                                             | 类型                                 | 默认 | 说明                                                                                              |
+| ---------------------------------------------------------------- | ------------------------------------ | ---- | ------------------------------------------------------------------------------------------------- |
+| `columns`                                                        | `ColumnDefine[]`                     | 必填 | 列平面；列数等于数组长度。升级到 `setColCount` 时该数组原地增删                                   |
+| `records`                                                        | `readonly DataRecord[]`              | —    | 数组形态数据；行数取 `records.length`                                                             |
+| `rowCount`                                                       | `number`                             | `0`  | 纯 hook 形态的行数兜底。有 `records` 时以数组长度为准；模型形态取 `max(model.rowCount, rowCount)` |
+| `model`                                                          | `TableModel`                         | —    | 模型直挂形态；给出后基础值一律走模型，优先于 `records`                                            |
+| `resolveDisplayValue`                                            | `(col, row, value) => string`        | —    | 取值管线末端的显示文本 hook，可与任一数据形态叠加                                                 |
+| `resolveCellRenderer`                                            | `(col, row) => CellRenderer \| null` | —    | 返回渲染器即接管该格内容绘制；`null` 走内置 `cellType`                                            |
+| `resolveColHeaderRenderer` / `resolveColHeaderStyle`             | 按列回调                             | —    | 自定义列头内容和样式                                                                              |
+| `resolveColHeaderRegions`                                        | `ResolveColHeaderRegions`            | —    | 在列头声明局部交互热区，命中标识由 `onColHeaderClick` 返回                                        |
+| `resolveBottomCellRenderer` / `resolveBottomCellStyle`           | 按格回调                             | —    | 定制底部冻结格的绘制和样式，行号从底部区域的第 0 行开始                                           |
+| `resolveBottomRowHeaderRenderer` / `resolveBottomRowHeaderStyle` | 按行回调                             | —    | 定制底部冻结行的行头                                                                              |
+| `resolveColTitle`                                                | `(col) => string`                    | —    | 列定义未给 `title` 的列（如 `setColCount` 增出的列）的标题源；未配置时为空串                      |
 
 数据供给的取值优先级：`model` 存在时只用模型；否则按列 `field` 从 `records[row]` 取值。`resolveDisplayValue` 只影响显示文本，不改变基础值（`CellRenderer` 的 `value` 仍是基础值）。
 
 ### 布局
 
-| 参数               | 类型                   | 默认                                | 说明                                                                                                     |
-| ------------------ | ---------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `width` / `height` | `number`               | 必填                                | 视口尺寸（CSS 像素）。构造后可用 `resize()` 原地调整                                                     |
-| `rowHeight`        | `number`               | 主题 `rowHeight`（默认主题为 `32`） | 全表行高基准；逐行覆盖走 `setRowHeight`。显式 options 优先于主题 token                                   |
-| `defaultColWidth`  | `number`               | 主题 `defaultColWidth`（`100`）     | 列未给 `width` 时的列宽                                                                                  |
-| `headerHeight`     | `number`               | 主题 `headerHeight`（`36`）         | 列头高度；`showColHeader: false` 时归一化为 `0`，显式值被忽略                                            |
-| `rowHeaderWidth`   | `number`               | 主题 `rowHeaderWidth`（`48`）       | 行号列宽；`showRowHeader: false` 时归一化为 `0`                                                          |
-| `showColHeader`    | `boolean`              | `true`                              | `false` 关闭列头，内容原点上移到 `y = 0`                                                                 |
-| `showRowHeader`    | `boolean`              | `true`                              | `false` 关闭行号列，内容原点左移到 `x = 0`                                                               |
-| `frozenColCount`   | `number`               | `0`                                 | 左侧冻结数据列数（不含行号列），构造时夹取到 `[0, 列数]`                                                 |
-| `frozenRowCount`   | `number`               | `0`                                 | 顶部冻结数据行数（不含列头），构造时夹取到 `[0, 行数]`                                                   |
-| `mergeCells`       | `readonly CellRange[]` | `[]`                                | 合并区（闭区间）。构造前经 `sanitizeMerges`：丢弃 1×1、保留先声明、丢弃重叠项并 `console.warn`；越界抛错 |
-| `overscanRows`     | `number`               | `0`                                 | 渲染窗口向滚动方向两侧多建的行数；只扩大场景装配窗口，不改变滚动边界                                     |
-| `overscanCols`     | `number`               | `0`                                 | 渲染缓冲列数，语义同 `overscanRows`                                                                      |
+| 参数                   | 类型                    | 默认                                | 说明                                                                                                     |
+| ---------------------- | ----------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `width` / `height`     | `number`                | 必填                                | 视口尺寸（CSS 像素）。构造后可用 `resize()` 原地调整                                                     |
+| `rowHeight`            | `number`                | 主题 `rowHeight`（默认主题为 `32`） | 全表行高基准；逐行覆盖走 `setRowHeight`。显式 options 优先于主题 token                                   |
+| `rowHeights`           | Map、键值对迭代器或对象 | —                                   | 按行号覆盖行高，首次布局前生效                                                                           |
+| `defaultColWidth`      | `number`                | 主题 `defaultColWidth`（`100`）     | 列未给 `width` 时的列宽                                                                                  |
+| `headerHeight`         | `number`                | 主题 `headerHeight`（`36`）         | 列头高度；`showColHeader: false` 时归一化为 `0`，显式值被忽略                                            |
+| `rowHeaderWidth`       | `number`                | 主题 `rowHeaderWidth`（`48`）       | 行号列宽；`showRowHeader: false` 时归一化为 `0`                                                          |
+| `showColHeader`        | `boolean`               | `true`                              | `false` 关闭列头，内容原点上移到 `y = 0`                                                                 |
+| `showRowHeader`        | `boolean`               | `true`                              | `false` 关闭行号列，内容原点左移到 `x = 0`                                                               |
+| `frozenColCount`       | `number`                | `0`                                 | 左侧冻结数据列数（不含行号列），构造时夹取到 `[0, 列数]`                                                 |
+| `frozenRowCount`       | `number`                | `0`                                 | 顶部冻结数据行数（不含列头），构造时夹取到 `[0, 行数]`                                                   |
+| `frozenBottomRowCount` | `number`                | `0`                                 | 数据行以外的底部冻结行数量                                                                               |
+| `bottomRowHeight`      | `number`                | `rowHeight`                         | 底部冻结行高度，单位 px                                                                                  |
+| `mergeCells`           | `readonly CellRange[]`  | `[]`                                | 合并区（闭区间）。构造前经 `sanitizeMerges`：丢弃 1×1、保留先声明、丢弃重叠项并 `console.warn`；越界抛错 |
+| `overscanRows`         | `number`                | `0`                                 | 渲染窗口向滚动方向两侧多建的行数；只扩大场景装配窗口，不改变滚动边界                                     |
+| `overscanCols`         | `number`                | `0`                                 | 渲染缓冲列数，语义同 `overscanRows`                                                                      |
 
 跨冻结边界的合并区合法：主格按其所属冻结带钉固绘制。
 
@@ -133,7 +159,9 @@ export interface ListTableOptions {
 | `canResizeCol`             | `(col) => boolean`                                          | 全部允许    | 返回 `false` 禁止该列拖拽改宽                                                                                             |
 | `canResizeRow`             | `(row) => boolean`                                          | 全部允许    | 返回 `false` 禁止该行拖拽改高                                                                                             |
 | `ctrlMultiSelect`          | `boolean`                                                   | `false`     | `true` 时 Ctrl/Cmd 点数据格在既有选区上追加选区段；`false` 时点选替换选区                                                 |
-| `resolveShiftSelectAnchor` | `(target: GridCellRef) => GridCellRef \| null \| undefined` | `undefined` | Shift 点选扩展的锚点解析。返回格坐标以它为锚；`undefined` 用引擎缺省（画布选区末段 `start`）；`null` 不扩展，回落普通点选 |
+| `interactiveSelection`     | `boolean`                                                   | `true`      | 设为 `false` 后由 `applyExternalSelection` 控制选区高亮，关闭指针和键盘选区操作                                           |
+| `fillHandle`               | `boolean`                                                   | `true`      | 控制填充柄显示和交互                                                                                                      |
+| `resolveShiftSelectAnchor` | `(target: CellAddress) => CellAddress \| null \| undefined` | `undefined` | Shift 点选扩展的锚点解析。返回格坐标以它为锚；`undefined` 用引擎缺省（画布选区末段 `start`）；`null` 不扩展，回落普通点选 |
 
 ### 编辑
 
@@ -149,14 +177,16 @@ export interface ListTableOptions {
 
 ### 媒体与链接
 
-| 参数                   | 类型                                                     | 默认      | 说明                                                                                                                                              |
-| ---------------------- | -------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `resolveCellImage`     | `(col, row) => string \| null \| undefined`              | —         | 返回 URL 的格在 L2 media 层按图片渲染；`null`/`undefined` 走常规管线                                                                              |
-| `resolveCellImageFit`  | `(col, row) => 'fill' \| 'contain' \| null \| undefined` | `contain` | 仅对图片格生效的填充模式；`resolveCellImage` 返回 URL 的格才消费                                                                                  |
-| `imageServiceOptions`  | 见下表                                                   | 见下表    | 图片服务的缓存预算、并发、占位延迟、加载器注入                                                                                                    |
-| `resolveCellLink`      | `(col, row) => CellLink \| null \| undefined`            | —         | 返回链接的格获得默认链接外观（主题 `linkColor` + 下划线）、pointer 光标与链接事件                                                                 |
-| `resolveCellImageLink` | `(col, row) => string \| null \| undefined`              | —         | 返回 URL 的图片格单击派发图片链接点击事件                                                                                                         |
-| `openCellLinkOnClick`  | `boolean`                                                | `true`    | 单击命中链接格或带链接图片后，引擎在派发事件后默认打开 URL（`window.open` 新标签 + `noopener`；无 `window` 静默跳过）；`false` 时由宿主经事件接管 |
+| 参数                   | 类型                                                     | 默认          | 说明                                                                                                                                              |
+| ---------------------- | -------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolveCellImage`     | `(col, row) => string \| null \| undefined`              | —             | 返回 URL 的格在 L2 media 层按图片渲染；`null`/`undefined` 走常规管线                                                                              |
+| `resolveCellImageFit`  | `(col, row) => 'fill' \| 'contain' \| null \| undefined` | `contain`     | 仅对图片格生效的填充模式；`resolveCellImage` 返回 URL 的格才消费                                                                                  |
+| `resolveCellChart`     | `(col, row) => CellChartMedia \| null \| undefined`      | —             | 传入 `createChartPlugin` 返回的 `resolveCellChart`，详见[图表示例](/examples/chart)                                                               |
+| `imageServiceOptions`  | 见下表                                                   | 见下表        | 图片服务的缓存预算、并发、占位延迟、加载器注入                                                                                                    |
+| `resolveCellLink`      | `(col, row) => CellLink \| null \| undefined`            | —             | 返回链接的格获得默认链接外观（主题 `linkColor` + 下划线）、pointer 光标与链接事件                                                                 |
+| `resolveCellImageLink` | `(col, row) => string \| null \| undefined`              | —             | 返回 URL 的图片格单击派发图片链接点击事件                                                                                                         |
+| `openCellLink`         | `(url: string) => void`                                  | `window.open` | 链接默认打开方式，可注入宿主实现                                                                                                                  |
+| `openCellLinkOnClick`  | `boolean`                                                | `true`        | 单击命中链接格或带链接图片后，引擎在派发事件后默认打开 URL（`window.open` 新标签 + `noopener`；无 `window` 静默跳过）；`false` 时由宿主经事件接管 |
 
 `imageServiceOptions` 字段：
 
@@ -181,12 +211,14 @@ export interface ListTableOptions {
 
 ### 插件与宿主
 
-| 参数          | 类型                                           | 默认            | 说明                                                                                                                                                                           |
-| ------------- | ---------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `plugins`     | `readonly EnginePlugin[]`                      | `[]`            | 构造期按数组顺序挂载，先于首次场景重建                                                                                                                                         |
-| `host`        | `RenderHost`                                   | 自建            | 注入渲染宿主。注入后 `destroy()` 不销毁该宿主                                                                                                                                  |
-| `hostOptions` | `Omit<RenderHostOptions, 'width' \| 'height'>` | —               | 未注入 `host` 时创建宿主的参数；容器通常在 `hostOptions.container`                                                                                                             |
-| `doc`         | `CanvasDocSource`                              | 全局 `document` | 文档源注入：层 canvas 与测量画布创建经它。无 DOM 环境（SSR / 无头测试）注入替身后可构造并出图；`hostOptions.createCanvas` 显式注入仍优先。类型见下方「引擎协议面与文档源注入」 |
+| 参数                      | 类型                                           | 默认              | 说明                                                                                                                                                                           |
+| ------------------------- | ---------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `plugins`                 | `readonly EnginePlugin[]`                      | `[]`              | 构造期按数组顺序挂载，先于首次场景重建                                                                                                                                         |
+| `host`                    | `RenderHost`                                   | 自建              | 注入渲染宿主。注入后 `destroy()` 不销毁该宿主                                                                                                                                  |
+| `hostOptions`             | `Omit<RenderHostOptions, 'width' \| 'height'>` | —                 | 未注入 `host` 时创建宿主的参数；容器通常在 `hostOptions.container`                                                                                                             |
+| `doc`                     | `CanvasDocSource`                              | 全局 `document`   | 文档源注入：层 canvas 与测量画布创建经它。无 DOM 环境（SSR / 无头测试）注入替身后可构造并出图；`hostOptions.createCanvas` 显式注入仍优先。类型见下方「引擎协议面与文档源注入」 |
+| `pointerEventHost`        | `PointerEventHost`                             | `window`          | 接收画布外拖拽的 `pointermove` 和 `pointerup` 事件                                                                                                                             |
+| `resolveDevicePixelRatio` | `() => number`                                 | 浏览器 DPR 或 `1` | 构造和调整尺寸时读取，显式 `hostOptions.dpr` 优先                                                                                                                              |
 
 ### 滚动条
 
@@ -222,12 +254,13 @@ export interface ScrollbarOptions {
 
 ### 生命周期与主题
 
-| 方法     | 签名                                         | 参数       | 返回         | 说明                                                                                                                  |
-| -------- | -------------------------------------------- | ---------- | ------------ | --------------------------------------------------------------------------------------------------------------------- |
-| 构造     | `new ListTable(options: ListTableOptions)`   | 构造选项   | `ListTable`  | 装配场景、绑定交互、挂载 `plugins`，并提交首帧                                                                        |
-| 取主题   | `getTheme(): TableTheme`                     | —          | `TableTheme` | 当前生效主题                                                                                                          |
-| 更新主题 | `updateTheme(override: ThemeOverride): void` | 深覆盖片段 | `void`       | 以当前主题为 base 累积深覆盖，重建场景、提交 body 层整层失效并刷新浮层；不触碰滚动/选区/冻结，已生效几何 token 不重算 |
-| 注册插件 | `use(plugin: EnginePlugin): void`            | 插件对象   | `void`       | 注册即挂载；销毁时按注册逆序调用 `unmount`                                                                            |
+| 方法     | 签名                                          | 参数           | 返回         | 说明                                                                                                                  |
+| -------- | --------------------------------------------- | -------------- | ------------ | --------------------------------------------------------------------------------------------------------------------- |
+| 构造     | `new ListTable(options: ListTableOptions)`    | 构造选项       | `ListTable`  | 装配场景、绑定交互、挂载 `plugins`，并提交首帧                                                                        |
+| 取主题   | `getTheme(): TableTheme`                      | —              | `TableTheme` | 当前生效主题                                                                                                          |
+| 更新主题 | `updateTheme(override: ThemeOverride): void`  | 深覆盖片段     | `void`       | 以当前主题为 base 累积深覆盖，重建场景、提交 body 层整层失效并刷新浮层；不触碰滚动/选区/冻结，已生效几何 token 不重算 |
+| 注册插件 | `use(plugin: EnginePlugin): () => void`       | 插件对象       | 卸载函数     | 按名称管理，重复挂载同一实例时返回原卸载函数                                                                          |
+| 卸载插件 | `unuse(plugin: EnginePlugin \| string): void` | 插件实例或名称 | `void`       | 执行清理函数及可选的 `unmount`                                                                                        |
 
 ### 滚动
 
@@ -240,7 +273,7 @@ export interface ScrollbarOptions {
 | 纵向偏移   | `getScrollTop(): number`                                              | —        | `number`                 | 当前 `top`                               |
 | 设横向     | `setScrollLeft(left: number): void`                                   | 目标     | `void`                   | 只改横向，纵向不变                       |
 | 设纵向     | `setScrollTop(top: number): void`                                     | 目标     | `void`                   | 只改纵向，横向不变                       |
-| 滚到格     | `scrollToCell(cell: GridCellRef): void`                               | 格坐标   | `void`                   | 滚动到目标格完整可见；冻结轴恒可见，跳过 |
+| 滚到格     | `scrollToCell(cell: CellAddress): void`                               | 格坐标   | `void`                   | 滚动到目标格完整可见；冻结轴恒可见，跳过 |
 | 可视窗口   | `getVisibleRange(): { rows: WindowRange; cols: WindowRange }`         | —        | 两个 `[start, end)` 区间 | 不含冻结区；`WindowRange` 未导出         |
 | 可视数据格 | `getBodyVisibleCellRange(): { rows: WindowRange; cols: WindowRange }` | —        | 两个 `[start, end)` 区间 | 冻结行列并入可视范围                     |
 | 原生档判定 | `get usesNativeScrollbar(): boolean`                                  | —        | `boolean`                | `true` 表示当前滚动条为 `mode: 'native'` |
@@ -264,24 +297,26 @@ export interface ScrollbarOptions {
 
 ### 几何与命中查询
 
-| 方法       | 签名                                                                   | 参数     | 返回              | 说明                             |
-| ---------- | ---------------------------------------------------------------------- | -------- | ----------------- | -------------------------------- |
-| 格矩形     | `getCellRelativeRect(col: number, row: number): Region \| null`        | 格坐标   | 视口矩形或 `null` | 行/列在可视窗口外返回 `null`     |
-| 坐标命中   | `getCellAtRelativePosition(x: number, y: number): GridCellRef \| null` | 视口坐标 | 格坐标或 `null`   | 点在行列头/空白处返回 `null`     |
-| 行号列判定 | `isSeriesNumber(col: number, row: number): boolean`                    | 格坐标   | `boolean`         | 是否为行号列格                   |
-| 表头层数   | `getHeaderLevelCount(): number`                                        | —        | `number`          | 恒为 `1`，当前版本不支持多级表头 |
+| 方法       | 签名                                                                   | 参数         | 返回              | 说明                             |
+| ---------- | ---------------------------------------------------------------------- | ------------ | ----------------- | -------------------------------- |
+| 格矩形     | `getCellRelativeRect(col: number, row: number): Region \| null`        | 格坐标       | 视口矩形或 `null` | 行/列在可视窗口外返回 `null`     |
+| 坐标命中   | `getCellAtRelativePosition(x: number, y: number): CellAddress \| null` | 视口坐标     | 格坐标或 `null`   | 点在行列头/空白处返回 `null`     |
+| 行号列判定 | `isSeriesNumber(col: number, row: number): boolean`                    | 格坐标       | `boolean`         | 是否为行号列格                   |
+| 底部格位置 | `getBottomCellRelativeRect(col: number, row: number): Region \| null`  | 列和底部行号 | 区域或 `null`     | 读取底部冻结格的视口矩形         |
+| 表头层数   | `getHeaderLevelCount(): number`                                        | —            | `number`          | 恒为 `1`，当前版本不支持多级表头 |
 
 ### 冻结与合并
 
-| 方法     | 签名                                                | 参数       | 返回     | 说明                                                                                                  |
-| -------- | --------------------------------------------------- | ---------- | -------- | ----------------------------------------------------------------------------------------------------- |
-| 冻结列数 | `getFrozenColCount(): number`                       | —          | `number` | 当前冻结数据列数                                                                                      |
-| 冻结行数 | `getFrozenRowCount(): number`                       | —          | `number` | 当前冻结数据行数                                                                                      |
-| 设冻结列 | `setFrozenColCount(count: number): void`            | 目标列数   | `void`   | 夹取到 `[0, 列数]`；跨冻结边界的既有合并区合法，主格按新边界重钉                                      |
-| 设冻结行 | `setFrozenRowCount(count: number): void`            | 目标行数   | `void`   | 夹取到 `[0, 行数]`；语义同上                                                                          |
-| 替换合并 | `setMergeCells(ranges: readonly CellRange[]): void` | 合并区列表 | `void`   | 整体替换。重叠项经 `sanitizeMerges` 规范化：保留先声明、丢弃冲突并 `console.warn`；越界抛错且保持原状 |
-| 新增合并 | `addMergeCell(range: CellRange): void`              | 单个区间   | `void`   | 与既有区间重叠抛 `MergeOverlapError`；越界抛错；失败均保持原状                                        |
-| 移除合并 | `removeMergeCell(range: CellRange): void`           | 单个区间   | `void`   | 按归一化后精确匹配；未命中为空操作                                                                    |
+| 方法         | 签名                                                | 参数       | 返回     | 说明                                                                                                  |
+| ------------ | --------------------------------------------------- | ---------- | -------- | ----------------------------------------------------------------------------------------------------- |
+| 冻结列数     | `getFrozenColCount(): number`                       | —          | `number` | 当前冻结数据列数                                                                                      |
+| 冻结行数     | `getFrozenRowCount(): number`                       | —          | `number` | 当前冻结数据行数                                                                                      |
+| 设冻结列     | `setFrozenColCount(count: number): void`            | 目标列数   | `void`   | 夹取到 `[0, 列数]`；跨冻结边界的既有合并区合法，主格按新边界重钉                                      |
+| 设冻结行     | `setFrozenRowCount(count: number): void`            | 目标行数   | `void`   | 夹取到 `[0, 行数]`；语义同上                                                                          |
+| 设底部冻结行 | `setFrozenBottomRowCount(count: number): void`      | 目标行数   | `void`   | 调整独立的底部冻结区，`getFrozenBottomRowCount()` 读取当前数量                                        |
+| 替换合并     | `setMergeCells(ranges: readonly CellRange[]): void` | 合并区列表 | `void`   | 整体替换。重叠项经 `sanitizeMerges` 规范化：保留先声明、丢弃冲突并 `console.warn`；越界抛错且保持原状 |
+| 新增合并     | `addMergeCell(range: CellRange): void`              | 单个区间   | `void`   | 与既有区间重叠抛 `MergeOverlapError`；越界抛错；失败均保持原状                                        |
+| 移除合并     | `removeMergeCell(range: CellRange): void`           | 单个区间   | `void`   | 按归一化后精确匹配；未命中为空操作                                                                    |
 
 ### 选区与高亮
 
@@ -297,7 +332,7 @@ export interface ScrollbarOptions {
 | 取段副本 | `getSelectedCellRanges(): SelectionRange[]`                   | —               | 选区段副本          | 返回副本；`SelectionRange` 未导出                                        |
 | 外部回写 | `applyExternalSelection(snapshot: SelectionSnapshot): void`   | 选区快照        | `void`              | 钳制到数据区并刷新浮层，但不广播，天然防回环；拖拽中同边界快照只同步焦点 |
 | 高亮区   | `setHighlightRanges(ranges: readonly HighlightRange[]): void` | 高亮区数组      | `void`              | sky 浮层四边细条边框；只绘制不拦截事件；传空数组清除                     |
-| 选区锚点 | `setSelectionAnchor(anchor: GridCellRef \| null): void`       | 格坐标或 `null` | `void`              | 编辑拾取会话中持续绘制锚定格；合并格按整块包围盒；`null` 清除            |
+| 选区锚点 | `setSelectionAnchor(anchor: CellAddress \| null): void`       | 格坐标或 `null` | `void`              | 编辑拾取会话中持续绘制锚定格；合并格按整块包围盒；`null` 清除            |
 
 ### 编辑
 
@@ -315,6 +350,8 @@ export interface ScrollbarOptions {
 | 方法         | 签名                                            | 触发                                   | 载荷                                                                               |
 | ------------ | ----------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------- |
 | 单元格变更   | `onCellChange(listener): () => void`            | 编辑提交回写后                         | `CellChangeEvent`：`{ col, row, oldValue, newValue }`                              |
+| 列头单击     | `onColHeaderClick(listener): () => void`        | 点击列头或其中的热区                   | `ColHeaderClickEvent`，含 `hitId`、`hitRect`                                       |
+| 底部单击     | `onBottomCellClick(listener): () => void`       | 点击底部冻结格                         | `BottomCellClickEvent`，含 `col`、`row`、`rect`                                    |
 | 编辑开始     | `onEditStart(listener): () => void`             | 编辑会话真正打开                       | `EditStartEvent`：`{ col, row, initialValue }`（基础值口径，类型未导出）           |
 | 编辑结束     | `onEditEnd(listener): () => void`               | 会话结束（提交在 `onCellChange` 之后） | `EditEndEvent`：`{ col, row, initialValue, finalValue?, committed }`（类型未导出） |
 | 选区变更     | `onSelectionChange(listener): () => void`       | 选区变更（拖选过程每帧）               | `SelectionSnapshot`                                                                |
@@ -363,21 +400,28 @@ table.floatObjects.add({
 
 ### 样式查询与绘制预留位
 
-| 方法        | 签名                                                         | 参数              | 返回     | 说明                                                                                    |
-| ----------- | ------------------------------------------------------------ | ----------------- | -------- | --------------------------------------------------------------------------------------- |
-| 取显示文本  | `getCellText(col: number, row: number): string`              | 格坐标            | `string` | 取值管线最终文本；被合并覆盖的格取主格文本                                              |
-| 回驱模型    | `updateCell(col: number, row: number, value: unknown): void` | 格坐标、新值      | `void`   | 只对 `model` 形态生效；无绑定直接返回。模型同步 echo 的派生格变更收集去重后统一局部刷新 |
-| 局部刷新    | `refreshCell(col: number, row: number): void`                | 格坐标            | `void`   | 单格 region 级失效；合并区路由到主格包围盒；窗外溢出源会联动                            |
-| 批量更新    | `batchUpdate(fn: () => void): void`                          | 变更函数          | `void`   | 收集 `fn` 内全部失效，结束时合并为一次 band 提交                                        |
-| ground 预置 | `setUnderlayPainter(painter: UnderlayPainter \| null): void` | painter 或 `null` | `void`   | ground 层整层绘制，内容锚定视口；首次写入时惰性建层                                     |
-| sky 预置    | `setOverlayPainter(painter: OverlayPainter \| null): void`   | painter 或 `null` | `void`   | 挂在 sky 层选区与浮动对象之上（滚动条仍置顶）的整层绘制；不新增 canvas 层、不拦截指针   |
+| 方法       | 签名                                                             | 参数           | 返回     | 说明                                                                                    |
+| ---------- | ---------------------------------------------------------------- | -------------- | -------- | --------------------------------------------------------------------------------------- |
+| 取显示文本 | `getCellText(col: number, row: number): string`                  | 格坐标         | `string` | 取值管线最终文本；被合并覆盖的格取主格文本                                              |
+| 回驱模型   | `updateCell(col: number, row: number, value: unknown): void`     | 格坐标、新值   | `void`   | 只对 `model` 形态生效；无绑定直接返回。模型同步 echo 的派生格变更收集去重后统一局部刷新 |
+| 局部刷新   | `refreshCell(col: number, row: number): void`                    | 格坐标         | `void`   | 单格 region 级失效；合并区路由到主格包围盒；窗外溢出源会联动                            |
+| 批量更新   | `batchUpdate(fn: () => void): void`                              | 变更函数       | `void`   | 收集 `fn` 内全部失效，结束时合并为一次 band 提交                                        |
+| 刷新列头   | `refreshColHeader(col)` / `refreshColHeaders()`                  | 单列或全部     | `void`   | 按当前回调重绘列头                                                                      |
+| 刷新底部   | `refreshBottomCell(col, row)` / `refreshBottomRow(row)`          | 底部单格或整行 | `void`   | 局部刷新底部冻结区                                                                      |
+| 注册绘制器 | `registerPainter(registration: PainterRegistration): () => void` | 绘制器描述     | 注销函数 | `underlay` 在 ground 层绘制，`overlay` 在 sky 层绘制                                    |
 
-`UnderlayPainter` / `OverlayPainter` 的签名都是 `(ctx: RenderContext, viewport: Size) => void`，每次整层重绘时调用。
+绘制器以视口为坐标系，支持同时注册多个绘制器。排序与注销规则见[绘制预留位](/api/grid-table#绘制预留位)。
 
 ```ts
-table.setOverlayPainter((ctx, viewport) => {
-  ctx.fillStyle = 'rgba(31, 35, 41, 0.06)'
-  ctx.fillRect(viewport.width / 2 - 80, viewport.height - 40, 160, 20)
+const removeBadge = table.registerPainter({
+  id: 'badge',
+  slot: 'overlay',
+  paint(ctx, viewport) {
+    ctx.save()
+    ctx.fillStyle = 'rgba(31, 35, 41, 0.06)'
+    ctx.fillRect(viewport.width / 2 - 80, viewport.height - 40, 160, 20)
+    ctx.restore()
+  },
 })
 ```
 
@@ -471,7 +515,7 @@ export interface TableModel {
 
 | 字段            | 类型                                     | 说明                                              |
 | --------------- | ---------------------------------------- | ------------------------------------------------- |
-| `cell`          | `GridCellRef \| null`                    | 命中的数据格；点在行列头/空白处为 `null`          |
+| `cell`          | `CellAddress \| null`                    | 命中的数据格；点在行列头/空白处为 `null`          |
 | `region`        | `'body' \| 'row-header' \| 'col-header'` | 右键落点区域；角点归 `'body'` 且 `cell` 为 `null` |
 | `x` / `y`       | `number`                                 | 层坐标（CSS 像素）                                |
 | `originalEvent` | `DomEventLike`                           | 原始 DOM 事件最小结构                             |
@@ -526,34 +570,27 @@ export type ImageLinkClickEvent =
 
 ### 引擎协议面与文档源注入
 
-`ListTable` 除具体类外还实现两个协议面（插件与适配层消费，不依赖具体类）；`CanvasDocSource` 是无 DOM 环境的构造注入缝。
+`ListTable` 实现 `TableEngine` 和 `GridReadView`。跨引擎插件通过 `EngineAssembly` 访问视口、主题、装配方法与可选网格能力。
 
 ```ts
 export interface EngineAssembly {
   readonly host: RenderHost
-  readonly rowCount: number
-  getCellValue(col: number, row: number): unknown
-  updateCell(col: number, row: number, value: unknown): void
-  onCellChange(listener: (change: CellChangeEvent) => void): () => void
-  getTheme(): TableTheme
-  updateTheme(override: ThemeOverride): void
-  setUnderlayPainter(painter: UnderlayPainter | null): void
-  setOverlayPainter(painter: OverlayPainter | null): void
-  use(plugin: EnginePlugin): void
+  readonly width: number
+  readonly height: number
+  resize(width: number, height: number): void
+  getTheme(): EngineTheme
+  updateTheme(override: EngineThemeOverride): void
+  registerPainter(registration: PainterRegistration): () => void
+  use(plugin: EnginePlugin): () => void
+  unuse(plugin: EnginePlugin | string): void
   destroy(): void
-  /** 导出读取面（可选能力；表格引擎恒提供） */
-  readonly read?: EngineReadView
+  readonly capabilities?: EngineCapabilities
 }
 
-export interface EngineReadView {
-  readonly rowCount: number
-  readonly colCount: number
-  getRowHeight(row: number): number
-  getColWidth(col: number): number
-  getCellText(col: number, row: number): string
-  getCellValue(col: number, row: number): unknown
-  getCellStyle(col: number, row: number): CellStyle | undefined
-  getMergeRanges(): readonly CellRange[]
+export interface EngineCapabilities {
+  readonly gridRead?: GridReadView
+  readonly gridData?: GridDataModel
+  readonly writableGridData?: WritableGridDataModel
 }
 
 export interface CanvasDocSource {
@@ -561,12 +598,13 @@ export interface CanvasDocSource {
 }
 ```
 
-| 类型              | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `EngineAssembly`  | 引擎装配协议面（中立本体）：渲染宿主 `host`、数据面（`rowCount` / `getCellValue` / `updateCell` / `onCellChange`）、主题（`getTheme` / `updateTheme`）、painter 槽位（`setUnderlayPainter` / `setOverlayPainter`）、插件槽位（`use`）、生命周期（`destroy`）与可选导出读取面 `read`。`ListTable` 与 pivot 引擎 `PivotGrid` 等平级引擎都实现该面，只依赖协议面的插件可跨引擎挂载；成员语义与挂载细节见[插件开发](/guide/plugin-development) |
-| `TableEngine`     | 表格引擎协议面（`extends EngineAssembly`）：协议本体 + 表格领域公共操作。全部成员是 `ListTable` 既有公共 API 的签名集合——即上文「公共方法」「实例属性」两节的视口/几何、滚动与命中、冻结与合并、选区、编辑、事件订阅与 `floatObjects` / `imageService`。sheet 的 `SheetGrid` 装配与 pivot 引擎经本面消费 table 引擎（`pivot.getTable()` 返回的就是它），不触碰具体类                                                                       |
-| `EngineReadView`  | 导出读取面（`EngineAssembly.read` 的类型）：导出类插件读取引擎有效数据 / 样式 / 几何 / 合并区的窄接口——有效取值与原始值、有效样式、行列几何、合并区（几何区间语言）。`ListTable` 恒提供（`table.read`）；消费示例见 [/api/plugins](/api/plugins) 的 `createEnginePrintSource`                                                                                                                                                              |
-| `CanvasDocSource` | 文档源最小结构（真实 `Document` 天然满足）：层 canvas 与测量画布创建经它。经 `ListTableOptions.doc` 注入，缺省回落运行环境全局 `document`；无 DOM 环境（SSR / 无头测试）注入替身后构造与出图不再依赖运行环境 DOM                                                                                                                                                                                                                           |
+| 类型                                      | 说明                                                                                                                                                                                                             |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `EngineAssembly`                          | `ListTable`、`SheetGrid` 与 `PivotGrid` 共享的装配协议，见[插件开发](/guide/plugin-development)                                                                                                                  |
+| `TableEngine`                             | 扩展 `EngineAssembly`，提供滚动、命中、冻结、合并、选区、编辑与事件等表格操作                                                                                                                                    |
+| `GridReadView`                            | 通过 `capabilities.gridRead` 读取值、文本、样式、行列尺寸与合并区，详见[打印数据源](/api/plugins#数据源)                                                                                                         |
+| `GridDataModel` / `WritableGridDataModel` | `gridData` 提供原始格值与变更订阅，`writableGridData` 另提供 `updateCell`                                                                                                                                        |
+| `CanvasDocSource`                         | 文档源最小结构（真实 `Document` 天然满足）：层 canvas 与测量画布创建经它。经 `ListTableOptions.doc` 注入，缺省回落运行环境全局 `document`；无 DOM 环境（SSR / 无头测试）注入替身后构造与出图不再依赖运行环境 DOM |
 
 ## 典型用法
 

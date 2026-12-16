@@ -1,6 +1,6 @@
 # 电子表格核心（@infinitable/sheet）
 
-电子表格领域包：sheet 模型（值/样式/合并/冻结/图片/侧车 meta）+ 命令系统（一切写操作可 undo/redo）+ 图簿级公式编排（FormulaEngine 组合 formulas）+ xlsx/csv IO（经 hucre 映射）+ SheetGrid 视图适配（经引擎装配协议消费 table 引擎）。代码入口 `packages/sheet/src/index.ts`（聚合导出为公开 API 白名单，禁止星号导出）。
+电子表格包管理工作簿、命令、公式重算和画布适配。主入口见 [src/index.ts](../packages/sheet/src/index.ts)，XLSX 和 CSV 文件读写见 [src/io.ts](../packages/sheet/src/io.ts)。
 
 返回 [architecture.md](./architecture.md)
 
@@ -16,9 +16,9 @@ graph TD
     grid["@infinitable/grid（滚动 / 几何 / 主题）"]
     sheet["@infinitable/sheet（本包）<br/>模型 / 命令 / IO / SheetGrid / FormulaEngine"]
     hucre["hucre（外部依赖，仅 xlsx/csv IO 映射）"]
-    infinite["infinitable ./sheet 子路径"]
+    infinite["infinitable/sheet 与 infinitable/sheet/io"]
     ultra["ultra-ui（下游，自实现 sheet 包）"]
-    pg["playground（report 区 / hyperlink-image 区 / bench S5）"]
+    pg["playground（报表、图片与链接、原生滚动和基准）"]
 
     sheet --> formulas
     sheet --> table
@@ -32,20 +32,20 @@ graph TD
 ```
 
 - 依赖方向（package.json dependencies）：`@infinitable/formulas` / `@infinitable/grid` / `@infinitable/protocol` / `@infinitable/table` + `hucre`；不依赖 render、pivot、plugins——渲染经 TableEngine 协议面间接消费。
-- 下游消费现状：playground 的 sheet 电子表格示例**已移除**（下游 ultra-ui 自实现 sheet 包），现存消费面为 report 区（只读报表渲染）、hyperlink-image 区（可写模型 API 演示）与 bench S5 场景（性能口径），见「示例集」。
-- 公式引擎 API 不从本包转售：sheet 模型消费 `@infinitable/formulas`（FormulaEngine 仅为组合门面），下游直接 `import '@infinitable/formulas'` 取解析器/内置函数。
+- playground 的 `report`、`hyperlink-image` 和 `native-scroll` 演示表格适配，`src/bench/sheet-scenarios.ts` 提供性能场景。
+- 仓内从 `@infinitable/formulas` 引入解析器和内置函数。npm 消费方从 `infinitable` 主入口导入这些符号。
 
 ## 核心概念
 
 | 概念 | 类型或类名 | 代码位置 |
 | --- | --- | --- |
-| 单元格地址 / 区域（0 基坐标） | `CellAddress` / `CellRange`；`parseAddress` / `parseRange` / `colIndexToName` 等 | `src/core/address.ts` |
+| 单元格地址与区域（0 基坐标） | `CellAddress`、`SheetRange`、`addressKey`、`parseAddress`、`parseRange`、`colIndexToName` | `src/core/address.ts` |
 | 单元格数据（v 值 / t 类型 / f 公式原文 / s 样式 id） | `CellData` / `CellValue` / `CellType`；`CellStore` | `src/core/cell-store.ts` |
 | 侧车元数据（按格 + namespace 的平行存储） | `CellMetaStore` / `CellMetaSnapshotItem`；`cellMetaKey` | `src/core/cell-meta.ts` / `cell-meta-store.ts` |
 | 按格嵌入图 / 超链接 / 只读标记（meta namespace 常量） | `CELL_IMAGE_META_NAMESPACE` / `CELL_LINK_META_NAMESPACE` / `CELL_READONLY_META_NAMESPACE` | `cell-meta.ts` / `cell-readonly.ts` |
-| 单元格样式与样式池（内容寻址，同定义共享 StyleId） | `CellStyle` / `CellStylePatch` / `NumFmt` / `StylePool` / `composeCellStyles` | `src/core/style/` |
+| 单元格样式与样式池 | `SheetCellStyle`、`SheetCellStylePatch`、`NumFmt`、`StylePool`、`composeCellStyles` | `src/core/style/` |
 | 合并管理（锚点 / 覆盖格 / 相交包围盒） | `MergeManager` / `MergedCellKind` / `CellInfo` | `src/core/merge-manager.ts` |
-| 选区状态机 | `SelectionModel` / `SelectionState` | `src/core/selection.ts` |
+| 选区状态机 | `SelectionModel`、`SheetSelectionState` | `src/core/selection.ts` |
 | 单表模型（store + merges + selection + history + 公式图 组合） | `Sheet` / `SheetSnapshot` / `SheetEvents` / `FrozenState` | `src/core/sheet.ts` |
 | 多表工作簿（全部 sheet 共享一个公式引擎） | `Workbook` / `WorkbookOptions` / `WorkbookEvents` | `src/core/workbook.ts` |
 | 公式引擎门面（组合 formulas，图簿联动 / 重算编排） | `FormulaEngine` / `FormulaEngineOptions` | `src/core/formula-engine.ts` |
@@ -92,7 +92,7 @@ executeCommand
 
 ### 2. FormulaEngine：图簿联动与重算编排（`core/formula-engine.ts`）
 
-组合而非重建（文件头注）：依赖索引（单格/区域反向索引、传递闭包、易失集）用 formulas 的 `DependencyGraph`，AST 求值用 formulas 的 `evaluate`；本层只做四件事——sheet 注册表、改名别名链、标脏闭包、递归求值驱动。
+`FormulaEngine` 使用 `DependencyGraph` 维护单格与区域依赖，每轮重算复用 `FormulaLookupCache`，通过 `evaluateAst` 计算已解析的公式。工作表注册、改名、标脏和循环引用检测由工作簿侧编排。
 
 | 机制 | 源码依据（formula-engine.ts） |
 | --- | --- |
@@ -109,8 +109,8 @@ executeCommand
 
 - **唯一构造点 + 协议面持有**：`new ListTable({...})` 后，实例以 `TableEngine` 协议面（EngineAssembly 中立装配 + 表格领域公共操作增量，见 [engine-assembly-protocol.md](./engine-assembly-protocol.md)）持有并传给全部协作模块（GridSelectionController / GridFloatImages / GridCellImages / GridCellLinks / GridHeaderLayer / GridEditorRouting / GridRowHeightEngine）——协作面不触碰 ListTable 具体类型，未来平级引擎按同一协议面接入时适配层无需改消费姿势（类头注，P7）。
 - **数据面模型直挂**：`createSheetTableModel(sheet)` 把 Sheet 存储适配为引擎 TableModel；编辑提交经引擎回写 Sheet 命令系统（可 undo）。样式/显示为 pull 式按格取值（`resolveDisplayValue` / `resolveCellStyle` 渲染热路径回调），模型变更无需推送；`cell-change` 事件触发可视窗口局部 `refreshCell`。
-- **运行时同步**：merge-change → `setMergeCells` 整体替换（签名判重）；frozen-change → `setFrozenRowCount/ColCount`；content-reset → 全量重刷；image-change → 浮动图重排；行高列宽拖拽落定写回模型（重建还原）。
-- **WPS 式无限增长**：`growOnScroll`（缺省 true）滚动缓冲触界时模型 `ensureTableSize` + 引擎 `setRowCount/setColCount` 同步扩容「一幅可视 + 缓冲」；false 为固定网格。初始缺省 100×26。
+- **运行时同步**。`SheetGrid` 监听 `structure-change`，在原实例上同步行列数、行高列宽、合并区和浮动图片，再刷新窗口、表头和选区。批量命令在批次结束时合并刷新，隐藏实例在恢复可见时全量同步。冻结变化同步到引擎，行高列宽拖拽结束后写回模型。
+- **滚动扩容**。`growOnScroll` 默认开启。未指定行列数时，初始网格至少为 100 行、26 列，并按视口和滚动缓冲区扩展。缓冲区触及边缘时，模型通过 `ensureTableSize` 扩容，引擎通过 `setRowCount` 和 `setColCount` 同步尺寸。
 - **LRU 可见性**：`setVisible(false)` 隐藏只置脏，激活时 `fullResync` 一次性同步——多 sheet tab 切换防隐藏实例空转。
 - **键位**：Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做（模型命令栈）、Ctrl+A 全选、Delete 删除选中浮动图。
 - readonly 形态：不注册编辑器、行列拖改全禁、编辑链路整体关闭（report 区即此形态）；单格只读由 `resolveEditable` 拦截（模型 `isCellReadonly`）。
@@ -154,7 +154,7 @@ const grid = new SheetGrid({
 })
 
 sheet.setCellValue({ row: 1, col: 2 }, 'hello') // 模型写入 → cell-change → 引擎局部刷新
-grid.release() // 销毁：dispose 全部监听 + table.destroy()
+grid.destroy() // 卸载时释放监听器和内部表格
 ```
 
 ### 2. 多 sheet 工作簿操作
@@ -361,7 +361,8 @@ const save = (): SheetSnapshot => sheet.snapshot() // 模型全量快照采集�
 取材：`packages/sheet/tests/core/io/io-export.test.ts`、`io-roundtrip.test.ts`。
 
 ```ts
-import { exportSheetCsv, exportSheetXlsx, exportWorkbookXlsx, Workbook } from '@infinitable/sheet'
+import { Workbook } from '@infinitable/sheet'
+import { exportSheetCsv, exportSheetXlsx, exportWorkbookXlsx } from '@infinitable/sheet/io'
 
 const wb = new Workbook()
 const sheet = wb.activeSheet
@@ -380,41 +381,9 @@ const csv: string = exportSheetCsv(sheet) // 活动表 → UTF-8 BOM 字符串�
 // importCsv(text, sheet) 从 A1 粘贴语义覆盖既有活动表
 ```
 
-### 10. 逐标识符核对导出面
+### 10. 核对导出面
 
-公开面 = `src/index.ts` 白名单（迁移自 sheet-core 主入口，P9 定稿）；`infinitable/sheet` 子路径转售同一白名单，符号集合由 `packages/infinitable/tests/public-surface.test.ts` 快照冻结（增删导出必须显式改快照）。
-
-```ts
-import * as sheet from '@infinitable/sheet'
-
-// 值导出（节选核对：地址 / 模型 / 命令 / IO / 视图）
-for (const name of [
-  'cellKey', 'colIndexToName', 'parseAddress', 'createRange', 'parseRange', 'formatRange',
-  'rangesEqual', 'rangesIntersect', 'rangeContainsAddress', 'boundingBox', 'iterateRange',
-  'NUMERIC_TEXT_RE', 'normalizeInputValue', 'inferCellType', 'isEmptyCellData', 'cellDataEqual',
-  'CellStore', 'CellMetaStore', 'cellMetaKey', 'cellMetaKeyFrom', 'cloneCellMetaPayload',
-  'cellMetaPayloadEqual', 'CELL_IMAGE_META_NAMESPACE', 'CELL_LINK_META_NAMESPACE',
-  'CELL_READONLY_META_NAMESPACE', 'BORDER_SIDES', 'BORDER_STYLE_WIDTH', 'BORDER_EDGE_DEFAULTS',
-  'FONT_STYLE_KEYS', 'ALIGN_STYLE_KEYS', 'StylePool', 'composeCellStyles', 'buildBorderPresetItems',
-  'MergeManager', 'SelectionModel', 'computeFillTargetRange', 'generateFill',
-  'findAll', 'findNext', 'findNextFrom', 'findPrev', 'findPrevFrom',
-  'Sheet', 'Workbook', 'FormulaEngine', 'TypedEventEmitter', 'HistoryManager',
-  'SetCellValueCommand', 'SetCellFormulaCommand', 'SetCellStyleCommand', 'SetAxisStyleCommand',
-  'InsertCellsCommand', 'MergeCellsCommand', 'UnmergeCellsCommand', 'MergeCellsBatchCommand',
-  'InsertImageCommand', 'RemoveImageCommand', 'UpdateImageCommand',
-  'SetCellMetaCommand', 'ClearCellMetaCommand',
-  'SetCellLinkCommand', 'ClearCellLinkCommand', 'InsertCellImageCommand', 'RemoveCellImageCommand',
-  'defaultCommandRegistry', 'CommandRegistry',
-  'createImageId', 'cloneImageAnchor', 'cloneSheetImage', 'IMAGE_MIME',
-  'exportWorkbookXlsx', 'exportSheetXlsx', 'exportSheetCsv',
-  'importXlsx', 'importCsv', 'replaceWorkbookWithSnapshots',
-  'SheetGrid',
-] satisfies (keyof typeof sheet)[]) {
-  if (!(name in sheet)) throw new Error(`导出缺失: ${name}`)
-}
-```
-
-注意两点白名单口径：`RestoreSheetCommand` 只在 `core/command/index.ts` 深路径导出（导入链路内部用），不在主入口白名单；`FormulaEngineOptions.functions` 的 `FormulaFunction` 类型来自 `@infinitable/formulas`，公式引擎 API 不经本包转售。
+`@infinitable/sheet` 提供模型、命令和 `SheetGrid`，`@infinitable/sheet/io` 提供文件读写与快照替换。发布包分别映射到 `infinitable/sheet` 和 `infinitable/sheet/io`。逐项清单见 [API 导出清单](../agent-docs/apis/exports.md)，由 [公开面快照](../packages/infinitable/tests/public-surface.test.ts) 核对。
 
 ## 测试与验证入口
 
@@ -426,14 +395,13 @@ for (const name of [
 | 结构变更（平移/#REF!/跨表/undo 往返） | `packages/sheet/tests/core/structure-change.test.ts`、`row-col-shift.test.ts` |
 | IO（导出映射 mock / 导入 / round-trip） | `packages/sheet/tests/core/io/` |
 | SheetGrid（happy-dom：挂载几何/数据面/拖拽持久化/选区/只读/原生滚动条） | `packages/sheet/tests/grid/sheet-grid.test.ts` 及同目录 |
-| 导出面冻结 | `packages/infinitable/tests/public-surface.test.ts`（`./sheet` 子路径符号集合） |
+| 导出面冻结 | `packages/infinitable/tests/public-surface.test.ts`（`./sheet` 与 `./sheet/io`） |
 | 性能口径（切表重建/逐格写吞吐/大块粘贴/冻结切换/大批量初始化） | `playground/src/bench/sheet-scenarios.ts`（S5，headless 与浏览器同逻辑） |
 
 ## 边界与红线
 
-- **依赖方向**：sheet → table、grid、formulas、protocol（+ hucre 外部、@cat-kit/core 仅 devDep）；table/formulas 不反向依赖 sheet。SheetGrid 消费 table 一律经 `TableEngine` 协议面，不 import 具体类（测试基建断言引擎内部状态时除外，见 `grid-test-utils.ts` 注释）。
+- **依赖方向**。sheet 使用 table、grid、formulas 和 protocol。`SheetGrid` 构造 `ListTable`，通过 `TableEngine` 向其他视图模块提供操作。
 - **hucre 只限 xlsx/csv IO**：导入导出的值/样式/几何映射与装配；模型层不出现 hucre 类型，渲染层零感知。
-- **`createSheetPlugin` 已删**（历史口径）：sheet 插件族自旧 plugins 整体迁入独立成包，包入口即完整 API，无插件工厂形态；playground 的 sheet 电子表格示例随之移除（下游 ultra-ui 自实现 sheet 包），`@infinitable/sheet` 包与 playground 依赖保留——现存消费面为 report 区（只读渲染）、hyperlink-image 区（可写模型 API：setCellImage/setCellLink/insertRows 等）与 bench S5。
-- **导出面纪律**：主入口白名单具名导出，禁止星号；grid 适配层（SheetGrid 及其类型）随主入口一并导出（spec 口径：完整 sheet API 单入口）；测试专用的内部符号（如 `rangeContainsRange`、`formatByNumFmt`）不导出，测试深导入 src 子路径。
+- **导出面**。主入口和文件读写子路径都使用显式具名导出。`formatByNumFmt` 和 `sheetStyleToEngineStyle` 从主入口导出，供宿主复用显示逻辑。
 - **模型层不设防只读**：`setCellReadonly` 的编辑拦截在 grid 层（SheetGrid 不为只读格开编辑器），绕过 SheetGrid 的命令仍可写入（同整表 readonly 约定，填报模板语义）。
 - **重算只发生在命令执行后**：undo/redo 纯补丁回放不重算，图状态由 `applyPatch → syncCell` 维持；重算派生变更与源变更同属一个 undo 单元。

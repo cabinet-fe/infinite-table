@@ -2,7 +2,7 @@
 
 infinitable 是一个高性能 canvas 表格引擎，核心是**多层 canvas 失效驱动渲染 + 全量虚拟滚动**。它面向需要展示和操作 10 万到 100 万行数据的前端应用，目标是在大规模数据下让构造、首次渲染、滚动和写入的成本不随数据量线性劣化。
 
-npm 包名为 `infinitable`，采用 MIT 许可，当前版本 0.3.4。
+npm 包名为 `infinitable`，采用 MIT 许可。版本变化见[更新日志](/changelog)。
 
 ## 它解决什么问题
 
@@ -22,7 +22,7 @@ infinitable 用一套统一的失效模型解决这些问题：数据只提供�
 - **模型直挂**：数据模型按格 O(1) 读写，不需要为一次写入重放全量数据；`batchUpdate` 把大块写合并为一次失效提交。
 - **Excel 式交互**：选区、填充柄、hover、行列 resize、键盘导航、触控惯性滚动、编辑器注册表、冻结行列、合并单元格。
 - **图表格位图路由**：Chart.js 离屏出图后经 cell 级位图缓存 LRU 上屏，滚动滚回命中缓存直接贴图，不闪烁。
-- **插件体系**：图表、打印、水印等以插件挂载，挂载参数为 `EngineAssembly` 装配协议面，可跨引擎生效；电子表格核心（sheet 模型、命令、IO、`SheetGrid` 适配）独立为 sheet 包，经 `infinitable/sheet` 子路径导出。
+- **插件体系**：水印、打印通过 `EngineAssembly` 跨引擎挂载，图表通过 `ListTableOptions.resolveCellChart` 接入。
 - **透视表引擎**：`PivotGrid`（行列维度分组、多级表头、聚合与小计、双击下钻）独立为 pivot 包，经 `infinitable/pivot` 子路径导出。
 - **公式引擎**：A1 地址、Pratt 解析、求值、49 个内置函数、依赖图增量重算；四则与聚合走精确计算。
 
@@ -90,48 +90,21 @@ macOS（Apple Silicon）Chrome headless · VTable 1.26.8 · 本仓 git `21c6a25`
 
 仓库以 workspace 分包开发，发布时合并为单包 `infinitable`：
 
-| 包                      | 职责                                                                                         | 用户侧使用方式                                |
-| ----------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `@infinitable/render`   | 自研 canvas 渲染引擎：场景树、四层画布、三档失效、federated 事件                             | 主入口导出 `createRenderHost`、`SceneNode` 等 |
-| `@infinitable/grid`     | 共享网格内核：滚动、行列前缀和/虚拟窗口/二分命中、布局与主题投影、选区状态、合并区、浮动对象 | 主入口导出 `normalizeRange`、`GridCellRef` 等 |
-| `@infinitable/table`    | 表格引擎：`ListTable`、交互、编辑、合并、媒体与浮动对象、插件注册路径                        | 主入口导出 `ListTable` 等                     |
-| `@infinitable/formulas` | 公式引擎：A1 地址、tokenizer、Pratt parser、求值、49 个内置函数、依赖图、引用扫描与平移      | 主入口导出解析/求值/依赖图 API                |
-| `@infinitable/plugins`  | 官方插件：图表、打印、水印，统一以 `createXxxPlugin` 工厂返回插件对象                        | 主入口导出插件工厂与引擎供数适配              |
-| `@infinitable/pivot`    | 透视表引擎：`PivotGrid`（行列维度分组、多级表头、度量聚合、双击下钻）                        | 经 `infinitable/pivot` 子路径                 |
-| `@infinitable/sheet`    | 电子表格核心：`Sheet` / `Workbook` 模型、命令与撤销、xlsx/csv IO、`SheetGrid` 适配层         | 经 `infinitable/sheet` 子路径                 |
-| `infinitable`           | 唯一 npm 发布包：主入口 re-export 五层公共 API，`./sheet`、`./pivot` 子路径导出领域引擎      | `import { ... } from 'infinitable'`           |
+| 包                      | 职责                                                                                    | 用户侧使用方式                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `@infinitable/render`   | 自研 canvas 渲染引擎：场景树、四层画布、三档失效、federated 事件                        | 主入口导出 `createRenderHost`、`SceneNode` 等                  |
+| `@infinitable/grid`     | 共享网格内核，负责滚动、布局、选区、合并区和浮动对象几何                                | 主入口导出 `normalizeRange`、`CellRange` 等                    |
+| `@infinitable/protocol` | 引擎装配、插件和可选网格能力的类型契约                                                  | 主入口导出 `EngineAssembly`、`EnginePlugin`、`GridReadView` 等 |
+| `@infinitable/table`    | 表格引擎：`ListTable`、交互、编辑、合并、媒体与浮动对象、插件注册路径                   | 主入口导出 `ListTable` 等                                      |
+| `@infinitable/formulas` | 公式引擎：A1 地址、tokenizer、Pratt parser、求值、49 个内置函数、依赖图、引用扫描与平移 | 主入口导出解析/求值/依赖图 API                                 |
+| `@infinitable/plugins`  | 图表解析器、打印与水印插件                                                              | 主入口导出三个工厂函数                                         |
+| `@infinitable/pivot`    | 透视表引擎：`PivotGrid`（行列维度分组、多级表头、度量聚合、双击下钻）                   | 经 `infinitable/pivot` 子路径                                  |
+| `@infinitable/sheet`    | 电子表格模型、命令、视图适配及 XLSX 与 CSV 导入导出                                     | `infinitable/sheet`、`infinitable/sheet/io`                    |
+| `infinitable`           | 唯一 npm 发布包，聚合各层公开 API                                                       | [四个发布入口](/api/#发布入口)                                 |
 
 用户侧只需要从 `infinitable` 与其子路径导入。`@infinitable/*` 是仓库内部开发时的包边界，不是给使用方的导入路径。
 
-```mermaid
-graph TD
-  infinitable --> render
-  infinitable --> grid
-  infinitable --> table
-  infinitable --> formulas
-  infinitable --> plugins
-  infinitable --> sheet
-  infinitable --> pivot
-  grid --> render
-  table --> grid
-  table --> render
-  plugins --> table
-  plugins --> grid
-  sheet --> table
-  sheet --> grid
-  sheet --> formulas
-  pivot --> table
-```
-
-依赖方向的关键约束：
-
-- `grid` 只依赖 `render`；`table` 通过 `RenderHost` 窄接口依赖 `render`，不接触场景树内部实现。
-- `formulas` 不依赖 `grid` / `table`。求值由宿主驱动，`sheet` 包内的 `FormulaEngine` 是公式能力的组合门面。
-- `plugins` 依赖 `table` 的插件契约（挂载参数为 `EngineAssembly` 装配协议面），官方插件与用户插件走同一条注册路径。
-- `pivot` 只依赖 `table`：`PivotGrid` 以 `TableEngine` 协议面持有内部 `ListTable`，对外转发 `EngineAssembly` 协议面。
-- `infinitable` 是发布层，本身不承载业务逻辑。
-
-更多包职责和设计取舍见[架构总览](/guide/architecture)。
+包间依赖图与设计取舍见[架构总览](/guide/architecture#九个包的职责与依赖)。
 
 ## 适用与不适用场景
 

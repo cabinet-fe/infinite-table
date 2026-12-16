@@ -1,24 +1,7 @@
 #!/usr/bin/env node
-// setup 完成判定。检查项以本脚本为唯一定义：
-// 各类：根 AGENTS.md 与当前类别模板一致；PROJECT.md；INSTRUCTIONS.md；.agents/scripts/ 下的脚本与模板齐全；
-//       .agents/cooking/；.gitignore 忽略 cooking 且不忽略 docs/scripts
-// 仅代码类：ARCHITECTURE.md、DEV-STANDARDS.md、CODE-MAP.md、SMELLS.md
-// 用法（以目标仓库根目录为工作目录）：
-//   node .agents/scripts/precheck.mjs
-// 全部通过：输出 PASS 与项目类别，退出码 0；任一不满足：输出 FAIL、逐项缺失项与 setup 提示，退出码 1。
-// 根 AGENTS.md 的类别模板 = 与本脚本同目录的 root-agents-code.md / root-agents-non-code.md，
-// 由 setup 整目录复制而来，是唯一定义，不在脚本里另存一份。
+// 在仓库根执行 node .agents/scripts/precheck.mjs，核对项目文档、根索引和本地任务目录。
 
 import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
-
-const ROOT_AGENTS_TEMPLATE = {
-  代码: 'root-agents-code.md',
-  非代码: 'root-agents-non-code.md',
-};
 
 const REQUIRED_SCRIPTS = ['spec-files.mjs', 'cooking.mjs'];
 
@@ -26,10 +9,9 @@ const CODE_ONLY_DOCS = [
   '.agents/docs/ARCHITECTURE.md',
   '.agents/docs/DEV-STANDARDS.md',
   '.agents/docs/CODE-MAP.md',
-  '.agents/docs/SMELLS.md',
 ];
 
-const ALL_CATEGORY_DOCS = ['.agents/docs/INSTRUCTIONS.md'];
+const ALL_CATEGORY_DOCS = ['.agents/docs/PROJECT.md', '.agents/docs/INSTRUCTIONS.md'];
 
 process.stdout.on('error', (err) => {
   if (err.code === 'EPIPE') process.exit(0);
@@ -42,23 +24,6 @@ function readCategory() {
   if (match[1].includes('非代码')) return '非代码';
   if (match[1].includes('代码')) return '代码';
   return null;
-}
-
-// 比较前归一化：去掉全部空白，3 个以上连字符折叠为 3 个。
-// markdown formatter 会给表格补空格对齐列宽、把分隔行填成整列连字符，这些不算改动。
-function normalizeLine(line) {
-  return line.replace(/\s+/g, '').replace(/-{3,}/g, '---');
-}
-
-function normalizedLines(content) {
-  return content.split(/\r?\n/).map(normalizeLine).filter(Boolean);
-}
-
-// 模板每行（归一化后）都出现在目标 AGENTS.md 中即视为一致；目标多出的行不影响判定（自定义文档索引行）
-function agentsTemplateMissing(templateFile) {
-  const template = normalizedLines(fs.readFileSync(templateFile, 'utf8'));
-  const actual = new Set(normalizedLines(fs.readFileSync('AGENTS.md', 'utf8')));
-  return template.filter((line) => !actual.has(line));
 }
 
 function gitignoreToRegex(pattern) {
@@ -122,35 +87,27 @@ function ignores(rules, dir) {
 function main() {
   const failures = [];
 
-  let category = null;
-  if (!fs.existsSync('.agents/docs/PROJECT.md')) {
-    failures.push('.agents/docs/PROJECT.md 不存在（仓库未 setup）');
-  } else {
-    category = readCategory();
-    if (!category) {
-      failures.push('.agents/docs/PROJECT.md 未写明有效类别（代码 / 非代码）');
-    }
+  const category = fs.existsSync('.agents/docs/PROJECT.md') ? readCategory() : null;
+  if (!category) {
+    failures.push('.agents/docs/PROJECT.md 缺失或未写明有效类别（代码 / 非代码）');
   }
 
-  for (const doc of ALL_CATEGORY_DOCS) {
-    if (!fs.existsSync(doc)) failures.push(`${doc} 不存在（两类都必须有）`);
+  const requiredDocs = category === '代码'
+    ? [...ALL_CATEGORY_DOCS, ...CODE_ONLY_DOCS]
+    : ALL_CATEGORY_DOCS;
+  const index = fs.existsSync('AGENTS.md') ? fs.readFileSync('AGENTS.md', 'utf8') : '';
+  if (!index) failures.push('根 AGENTS.md 缺失或为空');
+  const indexedDocs = new Set(index.match(/\.agents\/docs\/[\w.-]+\.md/g));
+  for (const doc of requiredDocs) {
+    if (!indexedDocs.has(doc)) failures.push(`AGENTS.md 缺少 ${doc} 的索引`);
   }
-
-  let templateFile = category ? path.join(SCRIPTS_DIR, ROOT_AGENTS_TEMPLATE[category]) : null;
-  if (templateFile && !fs.existsSync(templateFile)) {
-    failures.push(`${ROOT_AGENTS_TEMPLATE[category]} 不在脚本目录（setup 更新模式重新复制 .agents/scripts/）`);
-    templateFile = null;
-  }
-
-  if (!fs.existsSync('AGENTS.md')) {
-    failures.push('根 AGENTS.md 不存在');
-  } else if (templateFile && agentsTemplateMissing(templateFile).length > 0) {
-    failures.push(`根 AGENTS.md 与「${category}」类别模板不一致`);
+  for (const doc of indexedDocs) {
+    if (!fs.existsSync(doc)) failures.push(`${doc} 不存在`);
   }
 
   for (const script of REQUIRED_SCRIPTS) {
     if (!fs.existsSync(`.agents/scripts/${script}`)) {
-      failures.push(`.agents/scripts/${script} 不存在（setup 更新模式重新复制 .agents/scripts/）`);
+      failures.push(`.agents/scripts/${script} 不存在`);
     }
   }
 
@@ -169,12 +126,6 @@ function main() {
       if (ignores(rules, dir)) {
         failures.push(`.gitignore 不应忽略 ${dir}/`);
       }
-    }
-  }
-
-  if (category === '代码') {
-    for (const doc of CODE_ONLY_DOCS) {
-      if (!fs.existsSync(doc)) failures.push(`${doc} 不存在（代码类必须有）`);
     }
   }
 

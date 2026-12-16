@@ -1,25 +1,25 @@
 # 透视表引擎（@infinitable/pivot）
 
-与 table 平级的透视表领域引擎 PivotGrid：行方向多列树形布局（每行维度一列、同组跨行合并、折叠组收敛为自带聚合的单行载体）× 列方向多级表头（列维度逐层 + 度量行，以引擎冻结行 + 合并区落地）× 度量交叉聚合——聚合与结构是包内状态机（PivotModel），渲染 / 滚动 / 选区 / 合并 / 冻结全部经 TableEngine 消费 table 引擎，对外转发实现 EngineAssembly。代码入口 `packages/pivot/src/index.ts`。返回 [architecture.md](./architecture.md)。
+`PivotGrid` 用多列树形行头、多级列头和度量交叉聚合呈现透视表。`PivotModel` 管理维度、聚合与折叠，`PivotGrid` 通过 `TableEngine` 复用渲染、滚动、选区、合并和冻结，对外实现 `EngineAssembly`。代码入口见 [index.ts](../packages/pivot/src/index.ts)。返回 [architecture.md](./architecture.md)。
 
 ## 在整体架构中的位置
 
-multi-engine 架构下引擎是平级的：pivot（PivotGrid）与 table（ListTable）、sheet（SheetGrid）同级，不是 table 的插件。PivotGrid 内部 `new ListTable(...)`（引擎唯一构造点）后以 `private readonly table: TableEngine` 持有——与 SheetGrid 同款姿势；所有几何落地（行数 / 列数 / 冻结带 / 列宽 / 合并区）走 TableEngine 的运行时变更 API，不触碰 grid/render 内部。协议概念见 [engine-assembly-protocol.md](./engine-assembly-protocol.md)，被消费的引擎面见 [list-table-engine.md](./list-table-engine.md)。
+`PivotGrid` 与 `SheetGrid` 都在内部构造 `ListTable`，以 `TableEngine` 持有实例。行列数量、冻结带、列宽和合并区都通过引擎公开方法更新。插件由各自的 `PluginHost` 管理。详见 [装配协议](./engine-assembly-protocol.md) 和 [表格引擎](./list-table-engine.md)。
 
 ```mermaid
 graph TD
     plugin["协议插件 watermark / print<br/>mount 只收 EngineAssembly"] -->|"use() 跨引擎挂载"| pivot
-    pivot["@infinitable/pivot · PivotGrid<br/>聚合状态机 + 交互路由 + 转发面"] -->|"new ListTable() 构造<br/>以 TableEngine 持有"| table["@infinitable/table · ListTable<br/>渲染 / 滚动 / 选区 / 合并 / 冻结原语"]
-    pivot -.->|"implements EngineAssembly<br/>逐成员转发"| protocol["@infinitable/protocol<br/>中立契约（纯类型）"]
+    pivot["@infinitable/pivot · PivotGrid<br/>聚合状态机 + 交互路由"] -->|"new ListTable() 构造<br/>以 TableEngine 持有"| table["@infinitable/table · ListTable<br/>渲染 / 滚动 / 选区 / 合并 / 冻结原语"]
+    pivot -.->|"implements EngineAssembly"| protocol["@infinitable/protocol<br/>中立契约（纯类型）"]
+    pivot -->|"PluginHost"| grid["@infinitable/grid"]
     table --> protocol
 ```
 
 | 维度 | 口径 |
 | --- | --- |
-| 包依赖（package.json） | `@infinitable/protocol` + `@infinitable/table`，仅此两个；不直接依赖 grid / render / plugins |
-| import 面 | 全部走 `@infinitable/table` / `@infinitable/protocol` 公共入口，零深路径、零引擎内部原语 |
-| 对外契约 | `PivotGrid implements EngineAssembly`（转发面见下文）；唯一额外出口 `getTable(): TableEngine`（不暴露 ListTable 具体类型） |
-| 协议插件 | watermark / print 经 `pivot.use(plugin)` 挂载即生效（插件收到的 EngineAssembly 是内部 ListTable），playground 透视演示区即此形态 |
+| 包依赖 | 工作区依赖 `@infinitable/protocol`、`@infinitable/grid`、`@infinitable/table`，精确计算使用 peer 依赖 `@cat-kit/core` |
+| 对外契约 | `PivotGrid implements EngineAssembly`，通过 `getTable(): TableEngine` 提供底层表格操作 |
+| 协议插件 | 构造参数 `plugins` 与 `pivot.use(plugin)` 都把 `PivotGrid` 实例传给插件 |
 | 发布形态 | 经 `infinitable` 聚合包 `./pivot` 子路径转售（见 [infinitable-package.md](./infinitable-package.md)） |
 | 后续预留 | 甘特图引擎同构接入：PivotGrid 是「平级领域引擎经装配协议消费 table 引擎」的参考实现 |
 
@@ -86,7 +86,7 @@ graph TD
 | `setColumnDimensions(keys)` | 勾选列维度序列（空序列合法 → 度量直排） | 清空 |
 | `setMeasures(keys)` | 勾选度量序列（至少一个） | 清空 |
 | `updateMeasure(key, patch)` | 改聚合 / 标题 / 列宽，不改勾选序列 | **保留**（树展开态不动） |
-| `setRecords(records)` | 数据刷新（仅 PivotModel 面上，PivotGrid 未转发） | **保留** |
+| `setRecords(records)` | `PivotGrid` 将新记录交给 `PivotModel` 重算聚合，再刷新表格几何 | **保留** |
 | `toggleNode(path)` / `expandAll()` / `collapseAll()` | 折叠态操作；toggle 只对树上存在且当前可见的节点生效（被折叠祖先隐藏的返回 false）；collapseAll 整树收拢到一级（含嵌套） | — |
 | `setCollapsible(enabled)` | 关闭时既有折叠态清空（整树平铺）并重算；开启时从平铺态起步 | — |
 
@@ -94,7 +94,7 @@ graph TD
 
 ## 双核走读之二：PivotGrid（领域装配与交互路由）
 
-`pivot-grid.ts` 的 `PivotGrid implements EngineAssembly`。三件事：装配内部引擎并落地结构、树格自绘与点击路由、协议转发。
+`pivot-grid.ts` 中的 `PivotGrid` 负责装配内部引擎、绘制树格、分发点击事件并管理协议插件。
 
 ### 内部引擎构造（`new ListTable`，引擎唯一构造点）
 
@@ -139,7 +139,7 @@ this.table.applyExternalSelection({ ranges: [], focus: null }) // 旧坐标失�
 
 ### 显示与样式投影
 
-`resolveDisplayValue`：模型字符串直接透传；number 走 `formatNumber`（整数 en-US 千分位，非整数 `toFixed(1)`）。`resolveCellStyle`：表头行 → `PIVOT_HEADER_BACKGROUND` + 居中；grand 行 → `PIVOT_GRAND_BACKGROUND` + 加粗（数据列右对齐）；branch 载体行 → `PIVOT_SUBTOTAL_BACKGROUND` + 加粗（数据列右对齐）；leaf 数据列右对齐。
+`resolveDisplayValue` 直接返回字符串。数值默认由 `formatNumber` 加上千分位并保留最多 10 位小数，宿主可通过 `setMeasureFormatter` 定制各度量的显示。`resolveCellStyle` 控制表头居中、总计加粗、小计底色和数据列右对齐。
 
 ### 点击路由（`bindClick`，容器 DOM click + 引擎命中换算）
 
@@ -156,30 +156,29 @@ pointerdown 记锚，down/up 位移超 `TREE_CLICK_SLOP`（10px）视为拖拽�
 
 其余接线：`bindDrill`（dblclick 数据格 → `getCellRecords` → 派发 `PivotCellDrillEvent`，空明细不派发）；`bindWheel`（引擎无内置滚轮：`scrollBy` 后仅在实际消费滚动时 preventDefault，shift+纵向滚轮转横向——与 SheetGrid 同口径；`usesNativeScrollbar` 时让位）。
 
-### EngineAssembly 转发面（逐成员）
+### EngineAssembly 装配
 
 | 协议成员 | PivotGrid 实现 |
 | --- | --- |
-| `host` | `get host() { return this.table.host }` |
-| `rowCount` / `getCellValue` | 转发**领域模型** `this.model.rowCount` / `this.model.getCellValue`（聚合矩阵是本层状态机，非引擎透传） |
-| `updateCell` / `onCellChange` | 转发 `this.table.updateCell` / `this.table.onCellChange` |
-| `getTheme` / `updateTheme` | 转发 `this.table`（updateTheme 原样深覆盖，不重压 selectionBorderWidth） |
-| `setUnderlayPainter` / `setOverlayPainter` | 转发 `this.table` |
-| `use(plugin)` | 转发 `this.table.use(plugin)` → `plugin.mount(listTable)` |
-| `read` | `get read() { return this.table.read }`（table 恒提供） |
-| `destroy()` | `released` 幂等守卫 + 逐 disposers 解绑（click / dblclick / wheel / ResizeObserver 由宿主自理）+ `this.table.destroy()` |
+| `host`、`width`、`height`、`resize` | 由内部 `TableEngine` 处理渲染与视口尺寸 |
+| `getTheme`、`updateTheme` | 读取或更新内部表格主题 |
+| `capabilities.gridRead` | 通过 `this.table.read` 提供透视表的有效文本、样式、合并区与行列几何 |
+| `registerPainter` | 在内部表格注册绘制器，返回注销函数 |
+| `use`、`unuse` | 由本实例的 `PluginHost` 管理，`plugin.mount` 接收 `PivotGrid` |
+| `destroy` | 逆序卸载插件，解除事件绑定并销毁内部表格。重复调用安全 |
 
-于是 `pivot.use(watermark)` 链路：PivotGrid.use → ListTable.use → mount 收到 EngineAssembly（即 ListTable）→ `setOverlayPainter` 落在 table 引擎 sky 层——插件全程不感知底下是 ListTable，这就是协议插件跨引擎挂载的机制证明。
+`rowCount` 和 `getCellValue` 直接读取 `PivotModel`。通用导出插件通过 `capabilities.gridRead` 读取当前聚合结果。
 
 ### 领域 API 全景（PivotGrid 公共方法）
 
 | 分组 | 成员 |
 | --- | --- |
-| 动态勾选 / 度量 | `setRowDimensions(keys)`、`setColumnDimensions(keys)`、`setMeasures(keys)`、`updateMeasure(key, patch)` |
+| 更新数据与字段 | `setRecords(records)`、`setDimensions(dimensions)`、`setMeasurePool(measures)` |
+| 动态勾选 / 度量 | `setRowDimensions(keys)`、`setColumnDimensions(keys)`、`setMeasures(keys)`、`updateMeasure(key, patch)`、`setMeasureFormatter(formatter)` |
 | 折叠控制 | `toggleNode(path)`、`expandAll()`、`collapseAll()`、`getCollapsible()`、`setCollapsible(enabled)` |
 | 结构查询 | `getVisibleRowCount()`、`getDataColumnCount()`、`getRowHeaderCount()`、`getHeaderRowCount()`、`getSubtotalRowCount()`、`getRecordCount()`、`getRowDimensionKeys()`、`getColumnDimensionKeys()`、`getMeasureKeys()`、`getMeasures()` |
 | 明细下钻 | `getCellRecords(col, row)`、`onCellDrill(listener)` |
-| 协议出口 | `getTable(): TableEngine` + 上表 EngineAssembly 转发面 |
+| 协议出口 | `getTable(): TableEngine`、`capabilities.gridRead` |
 
 ## 交互语义
 
@@ -200,11 +199,11 @@ pointerdown 记锚，down/up 位移超 `TREE_CLICK_SLOP`（10px）视为拖拽�
 
 ### 水印跨引擎挂载
 
-`createWatermarkPlugin({ enabled, text })`（`@infinitable/plugins`）返回 EnginePlugin 兼运行时句柄（`updateConfig` / `getConfig` / `isEnabled`）；`pivot.use(watermark)` 经转发面挂到内部 ListTable 的 sky 层 overlay 槽位，`updateConfig({ enabled: true })` 一帧内重绘生效。
+`pivot.use(watermark)` 挂载水印插件。启用时，水印通过 `pivot.registerPainter` 在内部表格的 `sky` 层注册 `overlay` 绘制器。关闭水印时只注销该绘制器。
 
 ### 只读口径
 
-`resolveEditable` 恒 false、模型 `onCellChange` 空实现——交叉格是聚合值，编辑面整体关闭；协议面 `updateCell` / `onCellChange` 仍完整转发（契约完备，宿主不当以此改聚合值）。
+交叉格展示聚合结果。`resolveEditable` 恒为 `false`，`PivotGrid` 的 `capabilities` 仅提供 `gridRead`。需要修改数据时，宿主更新原始记录并调用 `setRecords`。
 
 ## 示例集
 
@@ -369,10 +368,9 @@ import { createWatermarkPlugin } from '@infinitable/plugins'
 
 const pivot = new PivotGrid({ container, dimensions, measures, records })
 const watermark = createWatermarkPlugin({ enabled: false, text: 'infinitable 透视表' })
-pivot.use(watermark) // 转发面 → 内部 ListTable.use → mount 只收 EngineAssembly，插件不感知
-watermark.isEnabled()                  // false
-watermark.updateConfig({ enabled: true }) // sky 整层失效，一帧内重绘
-// 宿主亦可直接调协议成员（同样走转发面）：pivot.setOverlayPainter(...) / pivot.updateTheme(...)
+const detach = pivot.use(watermark)
+watermark.updateConfig({ enabled: true }) // 在 sky 层绘制水印
+// 需要卸载时调用 detach()
 ```
 
 ### 示例 9：主题定制（selectionBorderWidth 压 0 的领域高亮口径）
@@ -432,7 +430,7 @@ const model = new PivotModel({ dimensions: [dim], measures: [measure], records: 
 model.rowCount // 表头 1 行 + 1 leaf + 总计 = 3
 
 const grid = new PivotGrid(options)
-grid.getTable().resize(760, 480) // 视口变化原地调整（滚动位置与高亮保留）
+grid.resize(760, 480) // 视口变化原地调整（滚动位置与高亮保留）
 grid.destroy()
 void [H, row, col, drill]
 ```
@@ -441,16 +439,15 @@ void [H, row, col, drill]
 
 | 入口 | 覆盖 | 备注 |
 | --- | --- | --- |
-| `packages/pivot/tests/pivot-model.test.ts` | 状态机：多列树形行结构 / 合并区四族 / 展开折叠 / collapsible / 列结构 / 交叉聚合（leaf / 载体小计 / 总计）/ 空维度值 / 明细 / 动态勾选与聚合切换 | vitest 纯模型，六条手算记录，期望值独立推导 |
+| [pivot-model.test.ts](../packages/pivot/tests/pivot-model.test.ts) | 维度树、合并区、展开折叠、交叉聚合与动态勾选 | vitest 纯模型 |
+| [pivot-grid-assembly.test.ts](../packages/pivot/tests/pivot-grid-assembly.test.ts) | 插件挂载对象、卸载顺序、只读能力、绘制器与视口转发 | happy-dom |
 | `packages/pivot/tests/pivot-grid-interaction.test.ts` | 组高亮回归：纯填充无边框、组格整行带、深层维度带、列头列组带、数据格自身、总计行、图标折叠后按新结构重放（滞后缺陷锚点）、拖拽忽略、结构变化清空 | `@vitest-environment happy-dom`，真实 DOM 事件派发；选区快照经引擎 `getSelection()` 读取（`getTable() as unknown as ListTable`） |
 | playground 透视演示区（`playground/src/sections/pivot.ts`，PivotPage 路由） | 全功能演示：跨行合并 + 图标折叠 / 整行高亮、collapsible 开关、行列维度与度量动态勾选排序、两级列维度表头、聚合切换、双击下钻 Dialog、水印跨引擎 | `?smoke=1` 冒烟自检（像素 / 几何断言锚点常量同文件导出） |
-| 命令 | 根目录 `vp test run`（`bun run test`）；冒烟为 playground 浏览器模式 | 增量验证优先只跑 pivot 两个测试文件 |
+| 命令 | 在根目录执行 `bun run test packages/pivot/tests` | 运行透视表相关测试 |
 
 ## 边界与红线
 
-- **依赖方向**：pivot 只依赖 `@infinitable/table`（含 `@infinitable/protocol` 契约类型），经 `TableEngine` 协议面消费引擎——不 import grid / render 任何符号、不走深路径、不触碰 ListTable 内部状态；列宽投影用包内 `treeCellFont` 而非深引 table 内置原语。
-- **平级引擎定位**：pivot 是与 table 平级的领域引擎，**不是 table 的插件**——不进 `ListTableOptions` 构造缝、不注册 EnginePlugin；聚合 / 折叠 / 下钻 / 领域高亮全部是包内状态机，table 引擎只承担渲染与交互原语（四层 canvas / 滚动 / 合并 / 冻结 / 选区回写）。
-- **引擎唯一构造点**：内部 `new ListTable(...)` 后只以 `TableEngine` 类型持有；对外不暴露 ListTable 具体类型（`getTable()` 返回协议面），协议插件收到的 EngineAssembly 是 ListTable 实例。
-- **只读领域**：交叉格为聚合值，编辑面整体关闭（`resolveEditable` 恒 false）；宿主不得经 `updateCell` 改聚合值（转发面存在仅为协议完备）。
+- **依赖方向**。使用 `@infinitable/grid` 的 `PluginHost`，经 `@infinitable/protocol` 取得契约类型。内部表格只在构造时实例化，后续经 `TableEngine` 操作。包间通过公共入口导入。
+- **领域边界**。`PivotGrid` 自行管理聚合、折叠、下钻与高亮。协议插件接收透视表实例，网格能力限于读取聚合结果。
 - **确定性口径**：维度值与列头序用码点比较（不走 localeCompare），聚合空集口径固定（sum/count → 0，avg/min/max → 空），显示格式显式 en-US——冒烟像素 / 几何断言可跨环境依赖。
 - **甘特同构预留**：multi-engine 架构（table / pivot / sheet / 甘特）中，PivotGrid 是「平级领域引擎经引擎装配协议接入」的参考实现——后续甘特图引擎复用同一姿势（内部消费 table 引擎 + 对外转发 EngineAssembly + 协议插件零改动跨引擎挂载），见 [engine-assembly-protocol.md](./engine-assembly-protocol.md) 与 [sheet.md](./sheet.md) 的同构对照。

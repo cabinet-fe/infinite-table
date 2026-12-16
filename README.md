@@ -4,7 +4,8 @@
 
 ## 文档
 
-面向开发者的文档站位于 `website/`（VitePress），包含入门、架构、渲染管线、数据模型、交互编辑、主题、性能、插件、公式、sheet、完整 API 参考与可交互示例。
+- 接入与示例见 [VitePress 开发者文档](./website/index.md)，从[快速开始](./website/guide/getting-started.md)进入。
+- 引擎设计和模块依赖见 [架构总览](./docs/architecture.md)，按入口查找公开符号见 [API 导出清单](./agent-docs/apis/exports.md)。
 
 ```bash
 bun run docs:dev      # 本地开发（热更新）
@@ -19,11 +20,11 @@ bun run docs:preview  # 预览构建产物
 - **模型直挂**：`SheetModel` 或自定义 `TableModel` 按格 O(1) 读写，免「批量写全量 setRecords 重放」绕法；`batchUpdate` 大块写收敛单次失效。
 - **Excel 式交互**：选区/填充/hover/行列 resize（Excel 口径光标）/键盘导航/触控惯性滚动/编辑器注册表/冻结/合并单元格。
 - **图表格位图路由**：Chart.js 离屏出图经 cell 级 MediaCache LRU blit 上屏，滚动滚回命中直贴无闪。
-- **插件体系**：图表、打印、水印等以插件挂载；电子表格核心（sheet 模型/命令/IO/SheetGrid 适配）独立为 sheet 包，经 `infinitable/sheet` 子路径导出。
+- **插件与扩展**：水印和打印通过 `use` 挂载，图表通过 `resolveCellChart` 接入表格。
 
 ## 性能对比：infinitable vs @visactor/vtable（历史实测采样）
 
-> 下表为 2026-09 的存档实测（当时的页内对比与 `scripts/vs.mjs` 对比管线已移除，量化基准则收敛为 `bun run test` 内的 headless 回归与 `bench.html`）。数据保留作规模参考。
+> 下表为 2026 年 9 月的历史采样。当前性能回归随 `bun run test` 运行，也可在 playground 的 `bench.html` 中交互测试。
 
 同一页面、同一数据（10 万 / 100 万行 × 20 列）、同视口（1280×720、行高 32、列宽 100、无冻结、双方默认主题、公开 API 直调）。每个规模按 `[本仓, VTable, VTable, 本仓]` 对称跑序各 2 轮取均值。「快 N×」= VTable 耗时 / 本仓耗时（吞吐类反之），±5% 内记持平。
 
@@ -73,13 +74,13 @@ bun run docs:preview  # 预览构建产物
 - **体积显著更小**：gzip 61.4KB vs 514.8KB（约 1/8）。
 - FPS 持平项为测试机（Apple Silicon Chrome）上两库均满帧的真实反映；帧预算敏感场景（低端机、大步长滚动）的差距体现在「滚动调用 JS 耗时」与「跳转 JS 耗时」上。
 
-> 采样环境：macOS（Apple Silicon）Chrome headless · VTable 1.26.8 · 本仓 git `21c6a25` · 2026-09-28。完整可分发报告与 JSON 基线见 `playground/results/`。
+> 采样环境：macOS（Apple Silicon）Chrome headless · VTable 1.26.8 · 本仓 git `21c6a25` · 2026-09-28。
 
 ## 复现基准
 
 ```bash
 bun run test             # 全仓测试 + 量化基准回归（headless）：TTFF / 滚动 FPS / 失效面积 / sheet / 图表格 10 场景防回归
-node scripts/smoke.mjs   # 浏览器冒烟自检（playground 下：构建 + preview + 页内断言；依赖全局 playwright-cli）
+node playground/scripts/smoke.mjs  # 在仓库根目录执行浏览器冒烟自检，依赖全局 playwright-cli
 ```
 
 playground 本地开发：`cd playground && bun run dev`（示例总览 + 架构分层与场景走读 + 量化基准 bench.html + 冒烟自检）。
@@ -87,7 +88,7 @@ playground 本地开发：`cd playground && bun run dev`（示例总览 + 架构
 ## 快速开始
 
 ```bash
-bun add infinitable
+bun add infinitable @cat-kit/core
 ```
 
 ```ts
@@ -112,11 +113,9 @@ const table = new ListTable({
 
 ## 仓库结构
 
-```
-packages/    render（canvas 渲染引擎）· grid（共享网格内核：布局/合并/选区/主题/滚动条词汇）· table（表格主体 ListTable 与引擎装配协议）· formulas（公式引擎）· plugins（图表/打印/水印）· sheet（电子表格核心：模型/命令/IO/SheetGrid 适配）· pivot（透视表引擎 PivotGrid）· infinitable（统一发布包：主入口 re-export 五层，./sheet 与 ./pivot 子路径转售领域引擎）
-apps/        print-form-designer（打印表单设计器：独立全栈应用——前端设计器 + Bun/bun:sqlite/Hono 后端）
-playground/  应用：示例总览（显示/交互/编辑/报表/图表/图片/透视表）+ 架构分层与场景走读 + 量化基准（bench.html）+ 冒烟自检
-```
+- `packages/` 中的 `render`、`grid`、`protocol`、`table`、`formulas`、`plugins` 提供主入口能力。`sheet` 和 `pivot` 提供领域引擎。统一发布包 [infinitable](./packages/infinitable/README.md) 另有 `infinitable/sheet`、`infinitable/sheet/io` 和 `infinitable/pivot` 三个子路径。
+- `apps/` 包含打印表单设计器 [print-form-designer](./apps/print-form-designer/) 和多维数据台 [smart-table](./apps/smart-table/DESIGN.md)。进入应用目录执行 `bun run dev` 可启动前端和后端。
+- `playground/` 提供示例、架构走读和性能基准，`website/` 提供开发者文档站。
 
 ## 开发
 
@@ -126,6 +125,8 @@ bun run build       # tsc -b（d.ts 产物）+ 各包 vite 库构建
 bun run test        # vitest（含 headless 量化基准回归，一律吃 workspace 源码）
 bun run check       # vp check：oxfmt + oxlint + tsgolint 类型检查三合一
 bun run lint        # vp lint + core 依赖检查
+bun run test:changed # 根据 Git 改动运行相关测试
+bun run check:exports # 构建后核对发布入口和类型声明
 ```
 
 MIT License。

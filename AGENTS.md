@@ -6,9 +6,8 @@ Agent 入口索引。详细内容在 `.agents/docs/`，**按需读取，禁止�
 
 | 文件 | 何时读 | 何时更新 |
 | --- | --- | --- |
-| `.agents/docs/PROJECT.md` | 需要知道项目类别与仓库结构 | sync-docs：类别、组织结构、全栈形态变了。代码/非代码切换先 setup |
-| `.agents/docs/INSTRUCTIONS.md` | 始终读取 | 用户直接编辑；sync-docs 点名。agent 不自动写入 |
-| `.agents/docs/ARCHITECTURE.md` | 业务/技术架构、技术栈 | sync-docs：架构级变更。implement 禁止改 |
-| `.agents/docs/DEV-STANDARDS.md` | 写代码、做 review | sync-docs：规范或偏好变了。implement 禁止自行发明规范 |
-| `.agents/docs/SMELLS.md` | 写代码时按坏味道边写边收；review 对照 | sync-docs：与技能包模板不一致时原样覆写 |
-| `.agents/docs/CODE-MAP.md` | 定位模块；按模块/路径检索，禁止全文加载 | implement / sync-docs：模块表增删行，或某模块路径、入口、职责、依赖边变了。只改相关行。架构级变化先 sync-docs 改 ARCHITECTURE，再同步本文件。模块内部加文件不算。 |
+| [.agents/docs/PROJECT.md](.agents/docs/PROJECT.md) | 了解项目、工作区和各类文档入口 | 项目用途、组织结构或交付方式变化。代码与非代码类别切换时先运行 `setup` |
+| [.agents/docs/INSTRUCTIONS.md](.agents/docs/INSTRUCTIONS.md) | 始终读取 | 用户维护，Agent 仅按用户明确要求修改 |
+| [.agents/docs/ARCHITECTURE.md](.agents/docs/ARCHITECTURE.md) | 涉及引擎边界、插件、数据流或构建发布 | 分层、关键选型或应用边界变化时通过 `setup` 校准 |
+| [.agents/docs/DEV-STANDARDS.md](.agents/docs/DEV-STANDARDS.md) | 写代码、评审或查阅[验证命令](.agents/docs/DEV-STANDARDS.md#测试) | 仅按用户明确要求修改规范 |
+| [.agents/docs/CODE-MAP.md](.agents/docs/CODE-MAP.md) | 定位模块，按模块或路径检索，禁止全文加载 | 模块增删或职责、路径、入口、依赖变化时只改相关条目。架构变化先校准架构文档。模块内部新增文件可略过 |

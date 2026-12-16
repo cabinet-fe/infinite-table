@@ -4,7 +4,7 @@
 
 ## 在整体架构中的位置
 
-table 是 grid/render 之上、领域适配层之下的**表格领域引擎**：向下消费 `@infinitable/grid` 的通用网格机器（滚动状态机、前缀和/虚拟窗口、选区状态、共享边、合并区、主题投影，见 [grid-kernel.md](./grid-kernel.md)）与 `@infinitable/render` 的渲染窄接口（RenderHost/场景树/分层失效，见 [render-engine.md](./render-engine.md)）；向上以 `TableEngine`（中立本体契约在 `@infinitable/protocol`，见 [engine-assembly-protocol.md](./engine-assembly-protocol.md)）供 sheet 的 SheetGrid（见 [sheet.md](./sheet.md)）与 pivot 的 PivotGrid（见 [pivot-engine.md](./pivot-engine.md)）装配消费；协议插件（watermark/print）与领域面插件（chart）经 `plugins`/`use` 挂载；统一发布形态见 [infinitable-package.md](./infinitable-package.md)。
+`ListTable` 通过 [网格内核](./grid-kernel.md) 维护滚动、布局、选区与合并区，通过 [渲染引擎](./render-engine.md) 绘制场景。它实现 [EngineAssembly](./engine-assembly-protocol.md)，并通过 `TableEngine` 向 [SheetGrid](./sheet.md) 与 [PivotGrid](./pivot-engine.md) 提供表格领域操作。发布入口见 [infinitable-package.md](./infinitable-package.md)。
 
 ```mermaid
 graph TD
@@ -17,20 +17,28 @@ graph TD
     plugins["@infinitable/plugins（watermark/print/chart）"]
     table --> grid
     table --> render
-    protocol -. "类型依赖（grid/render）" .-> grid
+    table --> protocol
+    protocol -. "类型依赖" .-> render
+    grid --> protocol
+    grid --> render
     sheet --> table
-    pivot --> table
-    plugins --> protocol
+    sheet --> grid
     sheet --> protocol
+    pivot --> table
+    pivot --> grid
+    pivot --> protocol
+    plugins --> protocol
+    plugins --> grid
+    plugins --> render
 ```
 
-依赖方向红线：table 只依赖 grid、render、protocol 三个包；sheet/pivot 经 TableEngine 面消费 table（不 import 具体类）；协议插件只依赖 protocol。playground 与测试经公共入口 `@infinitable/table` 消费。
+图中只列与渲染和装配有关的工作区依赖。`SheetGrid` 和 `PivotGrid` 构造 `ListTable` 后以 `TableEngine` 持有。水印和打印通过 `EnginePlugin` 挂载，图表通过 `ListTableOptions.resolveCellChart` 接入。
 
 ## 核心概念
 
 | 概念 | 类型或类名 | 代码位置 |
 | --- | --- | --- |
-| 表格引擎主类 | `ListTable implements TableEngine` | `list-table.ts` |
+| 表格引擎主类 | `ListTable implements TableEngine, GridReadView` | `list-table.ts` |
 | 构造配置 | `ListTableOptions` / `ColumnDefine` / `DataRecord` | `types.ts` |
 | 取值管线（三形态合成） | `CellValuePipeline` / `ResolveDisplayValue` | `cell-value.ts` |
 | 外部数据模型 | `TableModel` / `CellChangeEvent`（协议词汇） | `types.ts` |
@@ -43,23 +51,23 @@ graph TD
 | 交互接线（指针/触摸/键盘） | `bindInteractionEvents` 等 | `list-table-interaction.ts` |
 | sky 交互浮层 | `InteractionOverlay` / `HighlightRange` | `interaction-overlay.ts` |
 | 键盘导航 | `nextActiveCell` / `revealAxis` | `keyboard-navigation.ts` |
-| 行列 resize | `hitResizeHandle` / `ResizeSession` | `resize.ts` |
+| 行列尺寸调整 | `hitResizeHandle`、拖拽会话 | [grid 交互模块](../packages/grid/src/interaction/) |
 | 填充柄原语 | `FillDragEndEvent` / `clampToAnchorAxis` 等 | `fill-handle.ts` |
 | 编辑状态唯一源 | `EditManager` / `createTextEditor` | `editing/edit-manager.ts` / `editing/text-editor.ts` |
 | 编辑器注册表 | `EditorRegistry` / `CellEditor`（预留接口） | `editor-registry.ts` |
 | 图片/图表格装配 | `appendImageCell` / `appendChartCell` | `list-table-media.ts` |
 | cell 级位图 LRU | `MediaCache<LoadedImage>`（bytes+count 双预算） | `media/media-cache.ts` |
 | 表格领域协议面 | `TableEngine extends EngineAssembly` | `engine.ts` |
-| painter 槽位承载节点 | `GroundPainterNode` / `OverlayPainterNode` | `list-table.ts` |
+| 绘制器承载节点 | `GroundPaintersNode` / `OverlayPaintersNode` | `internal/table-states.ts` |
 
 ## 模块分层
 
 | 层 | 模块 | 说明 |
 | --- | --- | --- |
-| 主体与装配 | `list-table.ts` / `list-table-scene.ts` / `list-table-internal.ts` | ListTable 主类（2011 行）：构造建层、滚动主循环、refreshCell 局部刷新、冻结/合并运行时变更、painter 槽位；scene 拆出场景全量重建/滚动增量窗口/分带建格/表头装配/溢出走廊支撑；internal 为共享常量（`HEADER_COORD = -1`、合并越界校验、表头高亮判定） |
+| 主体与装配 | `list-table.ts` / `list-table-scene.ts` / `list-table-internal.ts` / `internal/table-states.ts` | 主类负责建层、滚动、局部刷新、几何变更与插件生命周期。场景模块负责维护窗口、表头与溢出走廊。内部模块保存状态对象、共享常量与校验逻辑 |
 | 取值与样式 | `cell-value.ts` / `cell-style.ts` / `types.ts` | 三形态合成、样式投影链（`projectCellStyle` 逐字段覆盖 + 边框逐边合并）、公共类型 |
 | 渲染单元 | `cell-node.ts` / `cell-renderer.ts` | 场景节点与内容绘制：text/checkbox 内置渲染、自定义渲染 hook、逐边边框线型、文本测量缓存 |
-| 交互 | `list-table-interaction.ts` / `interaction-overlay.ts` / `keyboard-navigation.ts` / `resize.ts` / `fill-handle.ts` | 指针/触摸/键盘/contextmenu 接线、sky 浮层绘制（选区/填充柄/resize 线/滚动条）、纯逻辑导航与命中 |
+| 交互 | `list-table-interaction.ts` / `interaction-overlay.ts` / `keyboard-navigation.ts` / `fill-handle.ts` | 指针、触摸、键盘、右键菜单、sky 浮层和命中测试。行列尺寸拖拽使用 [grid 的交互模块](../packages/grid/src/interaction/) |
 | 编辑 | `editing/edit-manager.ts` / `editing/text-editor.ts` / `editor-registry.ts` / `sheet-model.ts` / `model-binding.ts` | 会话生命周期、DOM 文本编辑器浮层、编辑器注册与格级路由、内置模型、模型绑定 |
 | 媒体 | `list-table-media.ts` / `media/image-cell-node.ts` / `media/chart-cell-node.ts` / `media/media-cache.ts` | L2 media 层惰性创建、图片/图表格装配与局部刷新、窗口化加载调度、位图 LRU |
 | 协议面 | `engine.ts` / `index.ts` | TableEngine 签名集合；公共导出面显式收口 |
@@ -75,7 +83,7 @@ graph TD
 1. **几何与配置归一化**：主题 `extendsTheme(options.theme)` 派生；`showColHeader/showRowHeader: false` 归一化为 `headerHeight/rowHeaderWidth = 0`（关闭侧内容原点上移/左移，命中/resize/全选自动走表体分支）；滚动条配置 `resolveScrollbarConfig`（`mode: 'native'` 时装配 `NativeScrollbarHost` 真实 DOM 滚动容器）；列宽/行高前缀和（`computeColOffsets/computeRowOffsets`）；冻结数 `clampFrozenCount` 夹取；合并区 `sanitizeMerges`（重叠保留先声明、丢弃冲突项并 console 提示，越界 `assertMergesWithinTable` 抛错）。
 2. **四层 canvas 建层**：body 与 sky 在构造期恒建（`host.createLayer({ kind: 'body', consumption: 'regions' })` / `{ kind: 'sky', consumption: 'always-full' }`）；media 层随首个图片/图表格惰性创建；ground 层随首个 underlay painter 写入惰性创建（此前零开销）。canvas 创建经文档源 `options.doc`（SSR/无头注入替身，缺省 `globalThis.document`）；dpr 经 `options.resolveDevicePixelRatio`（缺省浏览器 `devicePixelRatio`，无 window 回落 1），`hostOptions.dpr` 显式注入最优先。
 3. **状态源接线**：`ScrollManager` 唯一滚动状态源（滚动位置定义在「总内容 − 冻结区」上）；`ImageService.onImageLoad → onImageServiceLoad` 定向失效可见图片格；模型形态挂 `ModelBinding`；`EditManager` 拿到回写目标/取值/几何/事件全部注入；`bindInteractionEvents` 接线场景事件。
-4. **插件先于首帧挂载**：`options.plugins` 逐个 `use(plugin)`（注册即 mount），图表格路由等渲染接线参与首帧场景。
+4. **挂载协议插件**。在首次重建场景前，依次对 `options.plugins` 调用 `use(plugin)`。
 5. **首帧**：`rebuildScene` 全量建窗口场景 → body 层 full 失效 → `refreshOverlay` 装配 sky 首帧内容（空浮层零失效提交）。
 
 滚动主循环（`onScroll`）：状态源广播 → `updateSceneWindow` 增量维护窗口 → 按滚动方向提交分层 band 失效（纵向只重绘冻结行以下横带、横向只重绘冻结列以右纵带，冻结角与对侧冻结区不重绘）→ `updateImageWindow` 窗口化加载调度 → 浮动对象 `syncPositions` 帧级跟随 → `refreshOverlay` → `onScrollFrame` 帧级广播（同帧多次滚动收敛一次）。
@@ -160,26 +168,24 @@ graph TD
 
 | 维度 | 图片格 | 图表格 |
 | --- | --- | --- |
-| 声明 hook | `resolveCellImage`（返回 URL）+ `resolveCellImageFit`（fill/contain，缺省 contain） | `chartMediaResolver` 引擎预留位（table 不含图表语义；chart 插件 mount 时注入，声明 hook 为插件构造缝 `createChartPlugin({ resolveCellChart })`） |
+| 声明 hook | `resolveCellImage`（返回 URL）+ `resolveCellImageFit`（fill/contain，缺省 contain） | 宿主传入 `resolveCellChart: chartPlugin.resolveCellChart`，由图表句柄将声明转换为位图描述 |
 | 位图来源 | `ImageService`（窗口化加载：可视区 ±240px 余量，滚入提权、滚出取消；`imageServiceOptions` 可注入 loadImage/并发/占位延迟） | `CellChartMedia.produce(size)` 插件侧离屏出图（首次含库加载异步） |
 | 缓存 key | `image:col:row:WxH`（换 URL/摘除即失效旧位图） | `chart:内容key:WxH@dpr`（内容/尺寸/DPR 任一变更自然换 key；同 key 并发出图由 `chartRenderTasks` 单飞收敛为一次 produce） |
 | 刷新 | `refreshImageCell`：URL 变原位重建、消失摘除、首次出现按 body 几何补建 | `refreshChartCell`：换 key 原位重建、声明消失摘除、key 未变不重建 |
 
 media 层画在 body 之上、绘制内缩本格生效边框线宽（不盖边框），边缘半格经 body 视口裁剪、滚动区格再钳掉冻结带（滑入冻结带部分不画）。同格双声明（图片+图表）时图片优先、图表让位——两通道互斥。浮动图片/图表走 `floatObjects`（FloatObjectLayer 挂 sky 层最顶，锚定格几何 + 拖拽/缩放/旋转变换会话，事件载荷 `FloatObject`/`FloatTransformEndEvent` 等已导出）。
 
-### TableEngine 领域面与插件预留位
+### TableEngine 与插件
 
-`ListTable implements TableEngine`（`engine.ts`）：中立本体 `EngineAssembly`（渲染宿主/数据面/主题/painter 槽位/插件槽位/生命周期，契约在 `@infinitable/protocol`）+ 表格领域公共操作签名集合（视口几何、滚动命中、冻结合并、选区、编辑、事件、媒体）——全部成员是 ListTable 既有公共 API，协议只做签名收敛。SheetGrid/PivotGrid 经本面消费引擎、不触碰具体类；`get read()` 返回 `EngineReadView` 导出读取面（print 等导出类插件读取有效数据/样式/几何/合并区）。
+`TableEngine` 扩展 `EngineAssembly`，增加表格几何、滚动命中、冻结合并、选区、编辑、事件与媒体操作。`ListTable` 还实现 `GridReadView`，其 `read` 与 `capabilities.gridRead` 都指向当前实例。`gridData` 供插件读取原始值和订阅变化，`writableGridData.updateCell` 通过绑定的模型回写。
 
-插件可写引擎预留位（写引擎内部槽位、不进公共面）：
-
-| 预留位 | 写入方 | 语义 |
+| 扩展 | 接入方式 | 效果 |
 | --- | --- | --- |
-| `chartMediaResolver` | chart 插件 mount 注入 / unmount 置 null | 图表格声明路由（图表语义全在插件侧） |
-| `setUnderlayPainter(painter)` | watermark 等插件 | ground 层（L0）整层绘制，锚定视口不随滚动平移，恒在最底 |
-| `setOverlayPainter(painter)` | watermark 等插件 | sky 层最顶整层绘制（不新增 canvas 层），覆盖在全部内容之上 |
+| 图表格 | `ListTableOptions.resolveCellChart` | 按格获取内容键与位图生产函数 |
+| 衬底 | `registerPainter({ id, slot: 'underlay', paint })` | 在 `ground` 层按视口绘制 |
+| 水印与角标 | `registerPainter({ id, slot: 'overlay', paint })` | 在 `sky` 层叠加绘制 |
 
-协议插件挂载一行带过：`plugins: [createWatermarkPlugin({ text: '...' })]`（mount 只收 EngineAssembly，任意引擎可挂，见 [engine-assembly-protocol.md](./engine-assembly-protocol.md) 与 [plugin-interface-map.md](./plugin-interface-map.md)）。
+每个绘制器可以独立注销。插件可以将注销函数作为 `mount` 的返回值，统一交给引擎清理。详见 [引擎装配协议](./engine-assembly-protocol.md) 与 [插件接口清单](./plugin-interface-map.md)。
 
 ## 示例集
 
@@ -548,7 +554,7 @@ const table = new ListTable({
 // 窗口化加载：可视区 ±240px 余量内提权加载、滚出取消；cell 级位图 LRU 滚回直贴无闪
 ```
 
-### 11. 单元格图表（chart 插件挂载 + cell 级缓存）
+### 11. 单元格图表（解析器注入与位图缓存）
 
 取材 `playground/src/sections/chart.ts`；图表语义全在插件侧，table 只认 `CellChartMedia`（内容 key + 位图生产者）。
 
@@ -576,7 +582,7 @@ const table = new ListTable({
   rowCount: 400,
   rowHeight: 84,
   resolveDisplayValue: (col, row) => (col === 0 ? `地区-${row}` : ''),
-  plugins: [chartPlugin], // mount 时注入 chartMediaResolver 预留位
+  resolveCellChart: chartPlugin.resolveCellChart,
   hostOptions: { container },
 })
 // 同 key（同声明内容×格尺寸×DPR）并发出图单飞收敛；内容变更换 key → refreshCell 即重绘
@@ -638,13 +644,14 @@ table.onCellLinkLeave((event) => hideTooltip(event.col, event.row))
 table.onCellLinkClick((event) => window.open(event.url, '_blank', 'noopener'))
 ```
 
-### 14. 协议插件挂载（watermark 一行带过）
+### 14. 挂载水印
 
 ```ts
 import { createWatermarkPlugin } from '@infinitable/plugins'
-// plugins: [createWatermarkPlugin({ enabled: true, text: 'infinitable 内部资料' })]
-// mount 只收 EngineAssembly（经 setOverlayPainter 写 sky 层最顶预留位），任意引擎可挂：
-// 详见 engine-assembly-protocol.md 与 plugin-interface-map.md。
+
+const watermark = createWatermarkPlugin({ enabled: true, text: 'infinitable 内部资料' })
+const detach = table.use(watermark)
+// 需要卸载时调用 detach()
 ```
 
 ## 测试与验证入口
@@ -668,7 +675,7 @@ import { createWatermarkPlugin } from '@infinitable/plugins'
 
 ## 边界与红线
 
-- **依赖方向**：table → grid/render/protocol 单向；sheet/pivot 经 TableEngine 面消费（不 import ListTable 具体类型）；协议插件只依赖 protocol。布局/交互/滚动等内部原语（CellValuePipeline/ModelBinding/EditManager/InteractionOverlay/MediaCache/CellNode 等）经包内深路径消费，**不占公共面**——公共 API 以 `packages/table/src/index.ts` 显式导出为准，`@internal` 成员不构成公共 API。
-- **引擎中立装配与领域面**：EngineAssembly（protocol）承载四类平级引擎的公共装配（数据面/宿主/主题/槽位/生命周期）；表格领域概念（表头层级、行号列、按格渲染器）只出现在 TableEngine 面之下的实现侧。插件挂载参数只依赖协议面（G2/G21），不以 ListTable 具体类型为参数。
+- **依赖方向**。table 依赖 grid、render 与 protocol。包间使用公共入口，`CellValuePipeline`、`ModelBinding`、`EditManager`、`MediaCache` 等实现细节留在包内。
+- **协议边界**。插件的 `mount` 接收 `EngineAssembly`，数据读写按需探测 `capabilities`。表头层级、行号列与按格渲染由表格领域接口提供。
 - **公开面红线**：新增导出需满足「仓内非测试消费（playground/plugins/跨包公共入口）或 docs/plugin-interface-map.md 红线面」判据；详表见 [plugin-interface-map.md](./plugin-interface-map.md)。事件载荷类型中仅 `FillDragEndEvent`、`CellLink*Event`、`TableContextMenuEvent`、`CellChangeEvent` 等已导出——`EditStartEvent/EditEndEvent/ColResizeEndEvent` 等未导出，示例中以内联形态消费。
-- **能力边界**：多级表头不支持（层数恒 1）；排序/筛选不内置（数据供给在宿主）；填充生成不在内核；图表语义不在 table（chart 插件经 `chartMediaResolver` 预留位注入）；滚轮不内置（canvas 档宿主接线，native 档让位）；`updateCell` 仅 model 形态生效；`updateTheme` 不重算已生效几何 token（运行时改行列尺寸走 setRowHeight/setColWidth）。
+- **能力边界**。列表的表头层级固定为 1。排序、筛选与填充生成由宿主负责，图表声明通过 `resolveCellChart` 解析。canvas 滚动条模式由宿主接入滚轮，native 模式交给浏览器。`updateCell` 仅在绑定 `model` 时生效，运行时行列尺寸通过 `setRowHeight` 和 `setColWidth` 更新。

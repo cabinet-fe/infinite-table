@@ -1,10 +1,10 @@
 # 共享网格内核（@infinitable/grid）
 
-自旧 core 拆出的通用网格机器：滚动状态机、行列几何与虚拟窗口、画布滚动条、触控惯性、共享边、合并区/选区状态、浮动对象层与主题投影——不含任何表格领域语义，供 table/sheet/pivot 与任意自研网格宿主复用。代码入口 `packages/grid/src/index.ts`。返回 [architecture.md](./architecture.md)。
+共享网格内核提供滚动、虚拟窗口、选区、浮动几何、区域交互、主题与插件装配。代码入口 [packages/grid/src/index.ts](../packages/grid/src/index.ts)。返回 [architecture.md](./architecture.md)。
 
 ## 在整体架构中的位置
 
-grid 是渲染层之上的第一个「网格语义」层：只依赖 `@infinitable/render` 的窄接口（`Region` / `LayerHandle` / `SceneNode` / `RenderContext` / `SceneEvent` / `RenderImageSource` 类型 + `SceneNode` 类），不依赖任何 vrender 系列包；对下消费渲染原语，对上向 table（ListTable 引擎，见 [list-table-engine.md](./list-table-engine.md)）、sheet（见 [sheet.md](./sheet.md)）、pivot（经 table，见 [pivot-engine.md](./pivot-engine.md)）、playground 输出网格原语。protocol 契约包（见 [engine-assembly-protocol.md](./engine-assembly-protocol.md)）只依赖 grid 的类型。
+grid 使用 `@infinitable/render` 的几何和绘图类型，以及 `@infinitable/protocol` 的网格、主题、绘制器和插件契约。表格、电子表格和透视表都从 `@infinitable/grid` 的公共入口复用这些能力。
 
 ```mermaid
 graph TD
@@ -14,7 +14,11 @@ graph TD
     sheet["@infinitable/sheet（SheetGrid）"]
     pivot["@infinitable/pivot（经 TableEngine）"]
     playground["playground（演示/冒烟）"]
-    grid -- "窄接口依赖（类型 + SceneNode）" --> render
+    grid --> render
+    grid --> protocol["@infinitable/protocol（类型契约）"]
+    pivot --> grid
+    sheet --> grid
+    playground --> grid
     table --> grid
     sheet --> table
     pivot --> table
@@ -22,7 +26,7 @@ graph TD
     playground --> sheet
 ```
 
-消费关系三类：**引擎装配**（table 把 ScrollManager 广播接到场景窗口重建与 band 失效）、**纯函数直用**（playground/宿主直接用前缀和与窗口计算搭自研网格）、**协议词汇**（protocol 的格坐标/选区快照词汇来自 grid 类型）。包间消费统一走公共入口 `@infinitable/grid`（package.json `exports` 仅有 `.`，无 `./src/*` 深路径）。
+`ListTable` 订阅 `ScrollManager`，据此更新可见窗口并提交条带失效。自定义宿主可以直接用前缀和与窗口计算函数。`PluginHost` 和 `PainterRegistry` 分别管理插件生命周期和具名绘制器。
 
 ## 核心概念
 
@@ -43,8 +47,10 @@ graph TD
 | 共享边裁决 | `resolveSharedEdges` / `strongerEdge` | `shared-edges.ts` |
 | 逐格样式词汇 | `CellStyle` / `CellBorder` / `CellBorderEdge` 等 | `cell-style.ts` |
 | 主题投影 | `defaultTheme` / `extendsTheme` / `themeCellBase` / `opaqueHeaderHighlight` / `TableTheme` / `ThemeOverride` | `theme.ts` |
-| 格坐标引用 | `CellRef` | `types.ts` |
-| 浮动对象层 | `FloatObjectLayer` / `FloatObject` | `float/float-object-layer.ts` |
+| 格坐标 | `CellAddress` | `types.ts` |
+| 浮动几何 | `FloatGeometry`、`layoutFloatBounds`、`computeScaledBounds` | `float/float-geometry.ts` |
+| 交互几何 | `ResizeSession`、`hitRegionEdge`、`resizeRegionRect` | `interaction/` |
+| 插件与绘制器 | `PluginHost`、`PainterRegistry` | `assembly/` |
 | 图片资源服务 | `ImageService` | `media/image-service.ts` |
 | 媒体绘制助手 | `drawFittedImage` / `fittedRect` / `paintImagePlaceholder` / `bodyViewportClip` / `MEDIA_CELL_BACKGROUND` / `ImageFit` | `media/draw-image.ts` |
 
@@ -54,7 +60,7 @@ graph TD
 | --- | --- | --- | --- | --- |
 | G1 纯函数几何 | `grid-layout` / `cell-range` / `shared-edges` / `cell-style` / `theme` / `scrollbar`（几何部分） | 否（`Region` 类型除外） | 否 | 纯函数/纯类型，可在任意宿主与测试环境直接消费 |
 | G1 状态机 | `scroll-manager` / `selection` / `touch-scroll` | 否 | 否 | 只持状态与广播，帧调度可注入 |
-| G2 渲染承载 | `float/float-object-layer` | 是（SceneNode/LayerHandle/失效） | 否 | 浮动对象独立对象树，挂宿主提供的层 root 最顶 |
+| G2 几何与装配 | `float/float-geometry`、`interaction/`、`assembly/` | 仅类型 | 否 | 锚点与变换、拖拽会话、插件和绘制器注册 |
 | G2 媒体 | `media/image-service` / `media/draw-image` | 是（RenderContext/RenderImageSource） | 否（缺省加载器用 DOM `Image`，可注入） | 窗口化加载 + 位图 LRU + fit 绘制 |
 | G3 DOM 装配 | `native-scrollbar` | 否 | 是 | 仅 `mode: 'native'` 时由 table 装配；文档源可注入（SSR/测试） |
 
@@ -131,7 +137,7 @@ graph TD
 
 ### 浮动对象层
 
-`float/float-object-layer.ts`：格上浮动对象（图片/图表，`FloatObject { id, kind, anchor, size?, rotation?, fit?, src?, link? … }`）的承载、定位、滚动跟随与点选/拖拽/变换交互。不进 cell 数据流——独立对象树挂在宿主层 root 下最顶；`FloatGeometry` 适配器（`cellOrigin/cellSize/cellAtPoint?`，由宿主表格提供含表头与滚动偏移的换算）是本层与表格内部的唯一接缝。
+[float/float-geometry.ts](../packages/grid/src/float/float-geometry.ts) 计算格上浮动对象的锚点、边界和旋转缩放。`FloatGeometry` 由宿主提供单元格位置与尺寸。以下绘制、事件和状态由 table 的 [FloatObjectLayer](../packages/table/src/float/float-object-layer.ts) 负责。
 
 - 锚定几何：`anchor { from 格 + 像素偏移 → to 格 }`，无显式 `size` 时尺寸由 from→to 格范围决定（随行列 resize 伸缩），有显式尺寸只跟锚点位置。滚动后 `syncPositions()` 帧级重排（table 在 onScroll 里调）；行列 resize 提交后 `recalcGeometry()` 按新尺寸重算——两者共用同一重排，整层失效一次。
 - 交互（对齐 ultra-ui image-layer）：点选单选（2px `#2170E7` 选中环）、拖拽移动（阈值 3px）、落点反查新锚点经 `onDragEnd` 抛给宿主写回模型（原地放下/反查无效则回弹，不改模型）；变换会话（univer Transformer 思路）：8 缩放手柄 + 顶部 1 旋转手柄（随对象 rotation 旋转），拖角 Shift 等比、旋转 Shift 吸附 15°（归一化 0–360），拖拽过程只改渲染态，`onTransformEnd` 抛 `{ id, anchor, size, rotation }` 由宿主写回。旋转渲染绕中心（ctx.rotate），命中沿统一逆变换路径（指针先逆旋转回未旋转局部帧再判框）。`isReadonly` 可选中不可拖/不可变换。
@@ -553,15 +559,16 @@ export function mountGrid(container: HTMLElement) {
 | `packages/grid/tests/native-scrollbar.test.ts` | 配置归一化 + 同步协议（替身注入） |
 | `packages/grid/tests/native-scrollbar-doc.test.ts` | DOM 装配与文档源注入（happy-dom） |
 | `packages/grid/tests/touch-scroll.test.ts` | 触点跟踪与惯性衰减（同步帧泵） |
-| `packages/grid/tests/float/float-object-layer.test.ts`、`float-transform.test.ts` | 浮动层定位/跟随/命中/拖拽/变换 |
+| `packages/grid/tests/float/float-geometry.test.ts`、`packages/grid/tests/float/float-handle-edge.test.ts` | 锚点、边界、变换及手柄命中 |
+| `packages/table/tests/float/float-object-layer.test.ts`、`packages/table/tests/float/float-transform.test.ts` | 浮动层定位、跟随与拖拽变换 |
 | `packages/grid/tests/media/image-service.test.ts` | 窗口化加载/LRU/无闪协议 |
 
 下游接缝回归：`packages/table/tests/shared-edges.test.ts`、`theme.test.ts`（grid 纯函数经 table 消费的契约）；playground `src/sections/native-scroll.ts` 为原生滚动条浏览器冒烟演示。
 
 ## 边界与红线
 
-- **仅依赖 `@infinitable/render`**（workspace 依赖唯一项）：消费面收敛为 `Region` / `LayerHandle` / `SceneNode` / `RenderContext` / `SceneEvent` / `RenderImageSource` 类型与 `SceneNode` 类——RenderHost 风格窄接口（创建层/提交失效/请求帧/读测量在 render 侧，grid 只经 `LayerHandle`（`root`/`invalidate`）与注入回调触达）。**不依赖任何 vrender 系列包**（自研渲染，见 [render-engine.md](./render-engine.md)）。
+- **依赖方向**。grid 从 `render` 和 `protocol` 引入类型，场景节点与层失效由引擎侧装配。渲染实现见 [render-engine.md](./render-engine.md)。
 - **无深路径导出**：`package.json` `exports` 仅 `.`，公共 API 显式导出（禁止 `export *`）；包间消费统一走公共入口，滚动源、布局纯函数族、滚动条装配等原语同样经此公共面消费。
-- **不含表格领域语义**：没有列定义/数据供给/表头层级/编辑器/事件载荷表格词汇（`types.ts` 只留几何滚动向词汇：`CellRef`/`ScrollbarMode`/`ScrollbarOptions`）；样式投影管线（`projectCellStyle`）、交互接线、表头装配都在消费侧。
+- **表格职责**。`CellAddress` 来自协议包，`ScrollbarMode` 与 `ScrollbarOptions` 属于网格配置。列定义、表头装配、编辑器和 `projectCellStyle` 由 table 维护。
 - **DOM 触点收敛**：包内唯一触 DOM 的模块是 `native-scrollbar.ts`（且文档源/滚动元素均可注入，无 DOM 环境离屏空转）；`ImageService` 缺省加载器用 DOM `Image` 但可注入替身。
 - **纯函数优先**：几何/合并/共享边/主题投影全部纯函数（便于单测与任意宿主复用）；状态机（ScrollManager/SelectionState）只持状态与广播，不做渲染。

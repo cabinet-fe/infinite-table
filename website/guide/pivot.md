@@ -120,19 +120,17 @@ pivot.onCellDrill((event) => {
 
 ## 协议面与插件
 
-`PivotGrid` 实现 `EngineAssembly`：`host`、数据面（`rowCount` / `getCellValue` / `updateCell` / `onCellChange`）、`getTheme` / `updateTheme`、`setUnderlayPainter` / `setOverlayPainter`、`use`、`destroy` 与可选导出读取面 `read`。只依赖协议面的插件挂本引擎即生效：
+`PivotGrid` 实现 `EngineAssembly`，通过 `capabilities.gridRead` 提供只读的聚合视图。以下代码复用前文的 `pivot` 实例。
 
 ```ts
-import { createWatermarkPlugin } from 'infinitable'
-import { PivotGrid } from 'infinitable/pivot'
+import { createPrintPlugin, createWatermarkPlugin } from 'infinitable'
 
-const pivot = new PivotGrid({/* ... */})
-
-// 水印是协议插件：挂在 PivotGrid 上同样生效
 pivot.use(createWatermarkPlugin({ enabled: true, text: '内部资料', opacity: 0.12 }))
 
-// 打印经引擎导出读取面供数（主入口的 createEnginePrintSource）
-// createPrintPlugin({ source: createEnginePrintSource(pivot, { name: '透视表' }) })
+const printer = createPrintPlugin({})
+const removePrinter = pivot.use(printer)
+const html = printer.buildDocumentHtml()
+removePrinter()
 ```
 
 需要表格领域操作（滚动定位、几何读取等）时，经 `pivot.getTable()` 取 `TableEngine` 协议面（不暴露 `ListTable` 具体类型）。
@@ -143,4 +141,4 @@ pivot.use(createWatermarkPlugin({ enabled: true, text: '内部资料', opacity: 
 
 - `ListTable` 是通用表格引擎，列头固定单层；透视形态（多列树形行头、多级列头、聚合矩阵）由 pivot 在其上组装：表头以冻结行 + 合并区落地、树格经 `resolveCellRenderer` 自绘、结构变化走 `batchUpdate` 合并为一次失效提交。
 - sheet 是电子表格模型（公式、命令、IO）；pivot 不依赖 sheet，聚合在客户端记录集上完成。
-- 三者发布口径：主入口转售 table 公共面，`infinitable/sheet` 与 `infinitable/pivot` 各转售领域引擎。
+- 表格由主入口导出，透视表使用 `infinitable/pivot`，电子表格与文件读写分别使用 `infinitable/sheet`、`infinitable/sheet/io`。

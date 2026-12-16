@@ -223,10 +223,6 @@ class SheetModel implements TableModel {
 - 没有订阅者时 `setCellValue` 跳过事件对象分配，适合批量灌数热路径。
 - 只提供值存取，不包含样式、合并、公式、命令或撤销；这些能力在 `infinitable/sheet` 的 `Sheet` 模型与 `SheetGrid` 适配层。
 
-::: warning 关于 `SheetStore.asModel()`
-仓库 README 和官网首页仍写着 `SheetStore.asModel()`，但当前源码里没有 `SheetStore` 这个导出。可直接使用的内置模型是 `SheetModel`；电子表格形态由 `@infinitable/sheet` 的 `Sheet` + `SheetGrid` 承担，`SheetGrid` 内部把 `Sheet` 适配成 `TableModel`。以源码公共导出面为准，不要按旧名称写业务代码。
-:::
-
 ## rowCount + resolveDisplayValue
 
 数据不在内存、也不需要回写时，用 `rowCount` 给出总行数，由 `resolveDisplayValue` 按格计算显示文本。这个形态不分配行对象，适合日志、指标、只读报表等百万行场景。
