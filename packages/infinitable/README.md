@@ -2,12 +2,15 @@
 
 高性能 canvas 表格引擎：多层 canvas 失效驱动渲染 + 全量虚拟滚动，为替代 [VisActor VTable](https://github.com/VisActor/VTable) 而生。10 万到 100 万行数据下，首次渲染、滚动与写入性能不随数据量劣化，最小构建 gzip 体积仅 **61.4KB**。
 
-| 导入路径               | 主要能力                                                     |
-| ---------------------- | ------------------------------------------------------------ |
-| `infinitable`          | Canvas 渲染、网格、引擎装配协议、`ListTable`、公式和官方插件 |
-| `infinitable/sheet`    | `Workbook`、`Sheet`、命令、公式重算和 `SheetGrid`            |
-| `infinitable/sheet/io` | XLSX 与 CSV 导入导出、工作簿快照替换                         |
-| `infinitable/pivot`    | `PivotGrid` 透视表和 `PivotModel` 聚合模型                   |
+| 导入路径               | 主要能力                                                          |
+| ---------------------- | ----------------------------------------------------------------- |
+| `infinitable`          | Canvas 渲染、网格、引擎装配协议、`ListTable`、公式和官方插件      |
+| `infinitable/sheet`    | `Workbook`、`Sheet`、命令、公式重算和 `SheetGrid`                 |
+| `infinitable/sheet/io` | XLSX 与 CSV 导入导出、工作簿快照替换                              |
+| `infinitable/pivot`    | `PivotGrid` 透视表和 `PivotModel` 聚合模型                        |
+| `infinitable/gantt`    | 独立甘特引擎：UTC 排期、工作日历、依赖/冲突预览提交和 `GanttGrid` |
+
+`infinitable/gantt` 与主入口分离，不实现 `EngineAssembly`，不参与共享 `engine` chunk、插件和打印协议；完整接入示例见 [甘特引擎文档](https://github.com/cabinet-fe/infinite-table/blob/main/docs/gantt.md)。
 
 ## 安装
 

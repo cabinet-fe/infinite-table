@@ -6,7 +6,7 @@
  * - 日历中的日期为 UTC 日期 YYYY-MM-DD，当日 00:00 即该日 UTC 零点。
  * - precision 只控制排期对齐精度与编辑锚点吸附，独立于界面显示精度。
  */
-import type { TimeRange, WorkingCalendar } from './calendar'
+import type { TimeRange, WorkingCalendar } from './calendar.js'
 
 /** 时间精度：自然日（UTC 0 点）、小时或分钟 */
 export type TimePrecision = 'day' | 'hour' | 'minute'

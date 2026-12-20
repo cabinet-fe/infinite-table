@@ -9,6 +9,7 @@
     "preview": "vp preview"
   },
   "dependencies": {
+    "@infinitable/gantt": "workspace:*",
     "@infinitable/grid": "workspace:*",
     "@infinitable/pivot": "workspace:*",
     "@infinitable/plugins": "workspace:*",

@@ -2,13 +2,13 @@
 
 ## 这是什么仓库
 
-**infinitable** 是面向大规模数据的框架无关 canvas 表格引擎。`ListTable`、`PivotGrid` 和 `SheetGrid` 通过 `EngineAssembly` 共享渲染宿主、主题、绘制器和插件生命周期。表格按可视窗口创建场景节点，按失效范围重绘。
+**infinitable** 是面向大规模数据的框架无关 canvas 表格与甘特引擎。`ListTable`、`PivotGrid` 和 `SheetGrid` 通过 `EngineAssembly` 共享渲染宿主、主题、绘制器和插件生命周期；独立甘特引擎 `GanttGrid` 不实现该协议，直接消费原生 Canvas 上下文，经 `infinitable/gantt` 单独发布。表格按可视窗口创建场景节点，按失效范围重绘。
 
-仓库采用 Bun workspaces。`packages/` 下的九个包通过 `infinitable` 一个 npm 包发布。`apps/print-form-designer`（打印表单设计器）与 `apps/smart-table`（多维数据台 DataDesk）是独立的 React + Hono + Bun SQLite 应用。`playground` 提供示例和性能基准，`website` 提供 VitePress 文档站。
+仓库采用 Bun workspaces。`packages/` 下的九个内部包通过唯一公开包 `infinitable` 发布。`apps/print-form-designer`（打印表单设计器）与 `apps/smart-table`（多维数据台 DataDesk）是独立的 React + Hono + Bun SQLite 应用。`playground` 提供示例和性能基准，`website` 提供 VitePress 文档站。
 
 ## docs/ 阅读地图（本篇即索引）
 
-从 [九包分层全景](#九包分层全景) 查依赖方向，从 [关键链路速查表](#关键链路速查表) 跟踪调用过程。各领域设计与调研资料见 [docs/ 全目录索引](#docs-全目录索引)。
+从 [十包分层全景](#十包分层全景) 查依赖方向，从 [关键链路速查表](#关键链路速查表) 跟踪调用过程。各领域设计与调研资料见 [docs/ 全目录索引](#docs-全目录索引)。
 
 ## 业务与技术架构鸟瞰
 
@@ -20,6 +20,7 @@
 | 公式引擎 | 解析（Pratt）/ 求值（宿主注入 resolver）/ 49 内置函数 / 依赖图增量失效（affectedBy 传递闭包 + 易失函数）/ 引用平移；自定义函数走实例函数集（多工作簿隔离），全局注册为兜底；#CYCLE! 由宿主护栏产出 | [formulas.md](./formulas.md) |
 | 电子表格 | `Sheet` 模型、可撤销命令、`FormulaEngine` 工作簿重算与 `SheetGrid` 适配，XLSX / CSV 读写走独立 IO 入口 | [sheet.md](./sheet.md) |
 | 透视表 | 行维度树 × 列维度树 × 度量交叉聚合（PivotModel 状态机）；树形行头跨行合并 + 图标折叠 + 维度/度量动态勾选 + 双击下钻 | [pivot-engine.md](./pivot-engine.md) |
+| 甘特引擎 | 独立 `infinitable/gantt` 子路径：UTC 工作日历/班次/节假日/调休、FS 依赖间隔、资源冲突策略与原子预览/提交；`GanttGrid` 左栏 DOM + 右侧 Canvas 共享帧快照，不走 `EngineAssembly`/打印协议 | [gantt.md](./gantt.md) |
 | 引擎装配协议 | `EngineAssembly` 定义公共装配接口，`EngineCapabilities` 声明可选能力，协议插件实现 `EnginePlugin` | [engine-assembly-protocol.md](./engine-assembly-protocol.md) |
 | 插件 | chart（Chart.js 按需动态分包 + 离屏出图）、print（headless 分页 + iframe 打印）、watermark（overlay 槽位平铺水印） | [print.md](./print.md) · [engine-assembly-protocol.md](./engine-assembly-protocol.md) |
 
@@ -37,18 +38,19 @@
 | 水印 | 插件注册 overlay 绘制器 → sky 层按视口绘制 → 卸载时注销 |
 | 打印 | 获取 `GridReadView` → 无头分页 → 生成 HTML → 预览或打印 |
 
-## 九包分层全景
+## 十包分层全景
 
-图中箭头指向依赖方所使用的包，虚线表示纯类型依赖。`infinitable` 在构建时整合八个内部包。
+图中箭头指向依赖方所使用的包，虚线表示纯类型依赖。`infinitable` 在构建时整合九个内部包。
 
 ```mermaid
 graph TD
     subgraph publish["发布层"]
-        infinitable["infinitable<br/>主入口 + ./sheet、./sheet/io、./pivot"]
+        infinitable["infinitable<br/>主入口 + ./sheet、./sheet/io、./pivot、./gantt"]
     end
     subgraph domain["领域与插件层"]
         sheet["@infinitable/sheet<br/>电子表格核心：模型/命令/IO/SheetGrid"]
         pivot["@infinitable/pivot<br/>透视表引擎 PivotGrid"]
+        gantt["@infinitable/gantt<br/>独立甘特引擎：GanttScheduler / GanttGrid<br/>不实现 EngineAssembly，不依赖 render/grid/table"]
         plugins["@infinitable/plugins<br/>官方插件 chart/print/watermark"]
     end
     subgraph engineLayer["引擎层"]
@@ -93,6 +95,7 @@ graph TD
     infinitable --> plugins
     infinitable --> sheet
     infinitable --> pivot
+    infinitable --> gantt
     infinitable --> catkit
 ```
 
@@ -101,7 +104,7 @@ graph TD
 | 层带 | 含义 |
 | --- | --- |
 | 发布层 | `infinitable` 统一导出公开 API，`@cat-kit/core` 作为 peer 依赖由消费方安装 |
-| 领域与插件层 | sheet 与 pivot 复用表格引擎，插件经公共契约或领域接口接入 |
+| 领域与插件层 | sheet 与 pivot 复用表格引擎；gantt 为独立引擎，不依赖表格渲染栈与插件协议 |
 | 引擎层 | table 实现表格能力，formulas 提供独立的公式计算 |
 | 内核层 | grid 共享滚动、虚拟窗口、几何、选区、主题与插件管理 |
 | 契约层 | protocol 定义引擎装配、数据能力与插件契约 |
@@ -116,8 +119,9 @@ graph TD
 | 3 | **protocol 纯类型零运行时** | 仅引用 render 的类型。网格值类型与装配契约在 protocol 定义，各包按需具名转出 |
 | 4 | **formulas 与 grid/table/render 互不依赖** | 由宿主提供求值上下文。formulas 的精确计算与 pivot 的十进制聚合都依赖 `@cat-kit/core` |
 | 5 | **sheet/pivot 经 TableEngine 使用表格能力** | 两者均通过 table 的公共入口构造 `ListTable`，通过 grid 的 `PluginHost` 各自管理插件 |
-| 6 | **包间消费统一走公共入口** | 禁止深导入和 `export *`。内部包都提供 `.`，sheet 额外提供 `./io`。内部入口的 `dev` 条件指向源码，`types` 与 `import` 指向构建产物 |
-| 7 | **infinitable 统一发布** | 内部包列在 `devDependencies`。发布包的 `.`、`./sheet`、`./sheet/io`、`./pivot` 均只有 `types` 和 `import` 两个条件，产物中的内部依赖已打包或改写为相对路径 |
+| 6 | **gantt 独立于表格渲染栈与装配协议** | `GanttGrid` 不依赖 render/grid/table/protocol，不实现 `EngineAssembly`，不参与共享 `engine` chunk 或插件/打印协议；直接消费宿主注入的 Canvas 2D 上下文 |
+| 7 | **包间消费统一走公共入口** | 禁止深导入和 `export *`。内部包都提供 `.`，sheet 额外提供 `./io`。内部入口的 `dev` 条件指向源码，`types` 与 `import` 指向构建产物 |
+| 8 | **infinitable 统一发布** | 内部包列在 `devDependencies`。发布包的 `.`、`./sheet`、`./sheet/io`、`./pivot`、`./gantt` 均只有 `types` 和 `import` 两个条件，产物中的内部依赖已打包或改写为相对路径；`./gantt` 不并入 `engine` chunk |
 
 ## 四层 canvas 与失效模型鸟瞰
 
@@ -150,6 +154,8 @@ graph TD
 | `SheetGrid` | 实现 `EngineAssembly`，将 `Sheet` 模型接入内部表格，同步编辑、选区与视图 | `gridRead`、`gridData`、`writableGridData` |
 
 三者各自持有 `PluginHost`。`use()` 返回卸载函数，`unuse()` 可按实例或名称卸载。卸载时先执行 `mount` 返回的清理函数，再调用可选的 `unmount`。销毁时按注册逆序卸载。
+
+`GanttGrid` 不属于上述三类装配：它不实现 `EngineAssembly`，不提供 `capabilities`/`use`/打印协议，而使用自己的帧事件、主题、拖动与销毁接口，不能套用表格引擎的插件与打印说明。详见 [gantt.md](./gantt.md)。
 
 | 分类 | 挂载方式 | 示例 |
 | --- | --- | --- |
@@ -191,7 +197,7 @@ sequenceDiagram
 | sheet 命令 → 重算 | 命令式编辑通过 `executeCommand`（产出 Mutation 差量补丁，undo/redo 双向回放）→ `recalcAfterCommand` 提取变更格 → FormulaEngine.recalc 标脏（闭包 + 易失集）→ `evaluateDirty` 拓扑递归求值（memo 每格一次）→ 派生补丁经 applyPatch 应用并并入同一 undo 单元 → cell-change → 引擎局部刷新 | [sheet.md](./sheet.md) · [formulas.md](./formulas.md) |
 | pivot 装配与折叠 | 维度/度量勾选或折叠 → PivotModel rebuild（行序列 + 列序列 + 聚合矩阵 + 合并区四族）→ 一次 `batchUpdate` 原地落地引擎几何（setRowCount/setColCount/setFrozenColCount/setFrozenRowCount/setColWidth/setMergeCells）→ 清空选区；图标折叠后按新结构重放组高亮 | [pivot-engine.md](./pivot-engine.md) |
 | 打印取数 | 优先使用 `options.source`，缺省时读取挂载引擎的 `capabilities.gridRead`，两者均缺失时抛错。`buildDocumentHtml` 按配置分页并生成页面 HTML | [print.md](./print.md) · [engine-assembly-protocol.md](./engine-assembly-protocol.md) |
-| 发布打包 | `bun run build` 构建四个入口。render、grid、table 共用 `engine` chunk，formulas 独立，Chart.js 动态加载，`@cat-kit/core` 外部化。`build-types.mjs` 装配类型树，`bun run check:exports` 校验导出与跨入口类身份 | [infinitable-package.md](./infinitable-package.md) |
+| 发布打包 | `bun run build` 构建五个入口。render、grid、table 共用 `engine` chunk，formulas 独立，`./gantt` 独立成包不并入 `engine` chunk，Chart.js 动态加载，`@cat-kit/core` 外部化。`build-types.mjs` 装配类型树，`bun run check:exports` 校验导出、甘特独立产物与跨入口类身份 | [infinitable-package.md](./infinitable-package.md) |
 
 ## 各包速查表
 
@@ -206,8 +212,9 @@ sequenceDiagram
 | `@infinitable/formulas` | 纯函数式公式计算内核：A1 地址 + Pratt 解析 + 求值 + 49 内置函数 + 双路径注册 + 依赖图 + 容错扫描 + 引用平移 | 单测直接断言公式文本；sheet 里输入公式依赖图标脏驱动增量重算；独立复用到报表公式字段 | `src/index.ts` | [formulas.md](./formulas.md) |
 | `@infinitable/plugins` | 协议插件 print、watermark 与图表组合模块 chart | 水印跨引擎；打印无头取数；图表格滚动滚回直贴、chart.js 不进主产物 | `src/index.ts` | [engine-assembly-protocol.md](./engine-assembly-protocol.md) · [print.md](./print.md) |
 | `@infinitable/pivot` | 透视表领域引擎 PivotGrid：行维度树 × 列维度树 × 度量交叉聚合（PivotModel 状态机），渲染/滚动/选区全部经 TableEngine 复用 table，对外实现 EngineAssembly | 区域→城市行树 × 年→月列树 × 求和交叉展示；折叠只看汇总；双击格下钻明细 | `src/index.ts` | [pivot-engine.md](./pivot-engine.md) |
+| `@infinitable/gantt` | 独立甘特引擎：UTC 工作日历排期、FS 依赖间隔、资源冲突策略与原子预览/提交；GanttGrid 左 DOM + 右 Canvas 共享帧，框架无关 | 项目/资源甘特计划、拖拽改期、冲突提示与自绘；不实现 EngineAssembly，不并入主入口 | `src/index.ts` | [gantt.md](./gantt.md) |
 | `@infinitable/sheet` | 电子表格核心：sheet 模型/命令（可 undo）/IO（xlsx·csv 经 hucre）/SheetGrid 适配；FormulaEngine 组合 formulas 做图簿联动重算编排 | 改 A1 引用格一帧联动；插列公式引用自动平移；两工作簿同名自定义函数互不串扰 | `src/index.ts`、`src/io.ts` | [sheet.md](./sheet.md) |
-| `infinitable` | 唯一 npm 发布包，主入口显式导出 render、grid、protocol、table、formulas、plugins 的公共 API | 电子表格、文件读写和透视表分别从 `./sheet`、`./sheet/io`、`./pivot` 导入 | `src/index.ts`、`src/sheet.ts`、`src/sheet-io.ts`、`src/pivot.ts` | [infinitable-package.md](./infinitable-package.md) |
+| `infinitable` | 唯一 npm 发布包，主入口显式导出 render、grid、protocol、table、formulas、plugins 的公共 API | 电子表格、文件读写、透视表和甘特分别从 `./sheet`、`./sheet/io`、`./pivot`、`./gantt` 导入 | `src/index.ts`、`src/sheet.ts`、`src/sheet-io.ts`、`src/pivot.ts`、`src/gantt.ts` | [infinitable-package.md](./infinitable-package.md) |
 
 ## docs/ 全目录索引
 
@@ -215,7 +222,7 @@ sequenceDiagram
 
 | 文档 | 一句话说明 | 建议读者 |
 | --- | --- | --- |
-| [architecture.md](./architecture.md)（本篇） | 全局鸟瞰与 docs/ 阅读地图：九包分层、四层画布与失效、装配协议、关键链路、全索引 | 所有人，第一站 |
+| [architecture.md](./architecture.md)（本篇） | 全局鸟瞰与 docs/ 阅读地图：十包分层、四层画布与失效、装配协议、关键链路、全索引 | 所有人，第一站 |
 
 ### 按域深入（每域一篇，口径与代码逐标识符核对）
 
@@ -228,8 +235,9 @@ sequenceDiagram
 | [formulas.md](./formulas.md) | 公式引擎：管线（文本→token→AST→值）、错误码体系、依赖图标脏闭包、49 内置函数、自定义函数双路径、宿主接线 | 公式/sheet 开发 |
 | [sheet.md](./sheet.md) | 电子表格核心：命令驱动模型与重算、FormulaEngine 图簿联动、SheetGrid 协议面适配、xlsx IO 与 hucre 红线 | sheet/下游 ultra-ui 开发 |
 | [pivot-engine.md](./pivot-engine.md) | 透视表引擎：PivotModel rebuild 管线与合并区四族、PivotGrid 装配/树格自绘/点击路由/EngineAssembly 装配、折叠与下钻交互 | 透视表开发 |
+| [gantt.md](./gantt.md) | 独立甘特引擎：UTC 毫秒半开区间、日/小时/分钟精度、工作日历与交集、连续/中断、FS 依赖间隔、资源冲突策略、预览/提交失败、GanttGrid 帧快照/左栏 DOM/拖动/主题自绘与量测口径 | 甘特接入与调度开发 |
 | [print.md](./print.md) | 打印插件：headless 分层、fitpage/fixrows 分页语义、PDF 导出契约（puppeteer recipe）、静默打印扩展点 | 打印/导出场景消费者 |
-| [infinitable-package.md](./infinitable-package.md) | 发布包：入口与子路径解剖、共享 engine chunk 打包策略、类型树装配、check:exports 8 条守卫、发版流程 | 发版维护者、公共面把关者 |
+| [infinitable-package.md](./infinitable-package.md) | 发布包：入口与子路径解剖、共享 engine chunk 打包策略、类型树装配、check:exports 9 条守卫、发版流程 | 发版维护者、公共面把关者 |
 
 ### 红线与验收
 

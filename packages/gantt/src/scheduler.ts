@@ -1,5 +1,5 @@
-import { MAX_SEARCH_MS, scheduleWork, workingDuration } from './calendar'
-import type { RangeCalendar, TimeRange, WorkingCalendar } from './calendar'
+import { MAX_SEARCH_MS, scheduleWork, workingDuration } from './calendar.js'
+import type { RangeCalendar, TimeRange, WorkingCalendar } from './calendar.js'
 import {
   TIME_PRECISION_MS,
   type ConflictPolicy,
@@ -11,7 +11,7 @@ import {
   type SchedulePreview,
   type TaskChange,
   type TaskEdit,
-} from './types'
+} from './types.js'
 
 interface ResolvedResource {
   id: string
@@ -23,6 +23,29 @@ interface PreviewEntry {
   revision: number
   canCommit: boolean
   changes: readonly { taskId: string; before: GanttTask; after: GanttTask }[]
+}
+
+const EMPTY_IDS: readonly string[] = []
+
+/** 同包内部只读数据视图；不经 src/index.ts 导出，禁止修改其中数组与 Map */
+export interface GanttSchedulerData {
+  /** 当前稳定规范化任务数组（提交时原位替换元素） */
+  readonly tasks: readonly GanttTask[]
+  /** 任务 id 到 tasks 下标的稳定索引 */
+  readonly taskIndex: ReadonlyMap<string, number>
+  /** 稀疏后继表：只包含存在后继任务的前置 id */
+  readonly successors: ReadonlyMap<string, readonly string[]>
+  /** 所有任务都满足 (projectId ?? id) === id，可复用自动扁平项目视图 */
+  readonly flatProject: boolean
+}
+
+const schedulerData = new WeakMap<GanttScheduler, GanttSchedulerData>()
+
+/** 读取排期器内部只读数据，供同包 GanttGrid 共享，不构成公开 API */
+export function getGanttSchedulerData(scheduler: GanttScheduler): GanttSchedulerData {
+  const data = schedulerData.get(scheduler)
+  if (!data) throw new TypeError('只能读取 GanttScheduler 实例的内部数据')
+  return data
 }
 
 function assertFinite(value: number, name: string): void {
@@ -45,6 +68,20 @@ function cloneTask(task: GanttTask): GanttTask {
   return copy
 }
 
+function uniqueIds(values: readonly string[], message: string): string[] {
+  const unique: string[] = []
+  const seen = values.length === 0 || values.length === 1 ? undefined : new Set<string>()
+  for (const value of values) {
+    if (typeof value !== 'string' || value.length === 0) throw new RangeError(message)
+    if (seen) {
+      if (seen.has(value)) continue
+      seen.add(value)
+    }
+    unique.push(value)
+  }
+  return unique
+}
+
 function normalizeTask(raw: GanttTask): GanttTask {
   if (!raw || typeof raw !== 'object') throw new RangeError('任务必须是对象')
   if (typeof raw.id !== 'string' || raw.id.length === 0) {
@@ -65,7 +102,7 @@ function normalizeTask(raw: GanttTask): GanttTask {
   }
   if (raw.deadline !== undefined) assertFinite(raw.deadline, `任务 ${raw.id} 的 deadline`)
 
-  const normalized = cloneTask(raw)
+  const normalized: GanttTask = { ...raw }
 
   if (raw.segments && raw.segments.length > 0) {
     const segments: TimeRange[] = raw.segments.map((segment, index) => {
@@ -90,25 +127,21 @@ function normalizeTask(raw: GanttTask): GanttTask {
       throw new RangeError(`任务 ${raw.id} 的 segments 必须覆盖任务首尾`)
     }
     normalized.segments = segments
-  } else {
+  } else if ('segments' in normalized) {
     delete normalized.segments
   }
 
   if (raw.resourceIds) {
-    for (const resourceId of raw.resourceIds) {
-      if (typeof resourceId !== 'string' || resourceId.length === 0) {
-        throw new RangeError(`任务 ${raw.id} 的 resourceIds 必须是非空字符串`)
-      }
-    }
-    normalized.resourceIds = [...new Set(raw.resourceIds)]
+    normalized.resourceIds = uniqueIds(
+      raw.resourceIds,
+      `任务 ${raw.id} 的 resourceIds 必须是非空字符串`,
+    )
   }
   if (raw.predecessors) {
-    for (const predecessorId of raw.predecessors) {
-      if (typeof predecessorId !== 'string' || predecessorId.length === 0) {
-        throw new RangeError(`任务 ${raw.id} 的 predecessors 必须是非空字符串`)
-      }
-    }
-    normalized.predecessors = [...new Set(raw.predecessors)]
+    normalized.predecessors = uniqueIds(
+      raw.predecessors,
+      `任务 ${raw.id} 的 predecessors 必须是非空字符串`,
+    )
   }
   return normalized
 }
@@ -213,12 +246,10 @@ function assertGapMode(value: GapMode | undefined): GapMode {
  * - 所有遍历均为迭代实现，深依赖链不会栈溢出。
  */
 export class GanttScheduler {
-  readonly #tasks = new Map<string, GanttTask>()
-  readonly #order = new Map<string, number>()
-  readonly #orderList: string[] = []
+  readonly #tasks: GanttTask[] = []
+  readonly #taskIndex = new Map<string, number>()
   readonly #resources = new Map<string, ResolvedResource>()
   readonly #successors = new Map<string, string[]>()
-  readonly #predecessors = new Map<string, string[]>()
   readonly #resourceTasks = new Map<string, string[]>()
   readonly #globalCalendars: readonly WorkingCalendar[]
   readonly #precisionMs: number
@@ -258,42 +289,41 @@ export class GanttScheduler {
       this.#resources.set(resource.id, resolved)
     }
 
+    const tasks = this.#tasks
+    const taskIndex = this.#taskIndex
+    let flatProject = true
     for (const rawTask of options.tasks) {
       const task = normalizeTask(rawTask)
-      if (this.#tasks.has(task.id)) throw new RangeError(`任务 id 重复：${task.id}`)
-      this.#order.set(task.id, this.#orderList.length)
-      this.#orderList.push(task.id)
-      this.#tasks.set(task.id, task)
-      this.#successors.set(task.id, [])
-      this.#predecessors.set(task.id, [])
+      if (taskIndex.get(task.id) !== undefined) {
+        throw new RangeError(`任务 id 重复：${task.id}`)
+      }
+      taskIndex.set(task.id, tasks.length)
+      tasks.push(task)
+      if (flatProject && (task.projectId ?? task.id) !== task.id) flatProject = false
     }
 
-    const successorSets = new Map<string, string[]>()
-    const predecessorSets = new Map<string, string[]>()
-    for (const id of this.#orderList) {
-      const task = this.#tasks.get(id)!
-      for (const resourceId of task.resourceIds ?? []) {
+    for (const task of tasks) {
+      for (const resourceId of task.resourceIds ?? EMPTY_IDS) {
         const list = this.#resourceTasks.get(resourceId)
-        if (list) list.push(id)
-        else this.#resourceTasks.set(resourceId, [id])
+        if (list) list.push(task.id)
+        else this.#resourceTasks.set(resourceId, [task.id])
       }
-      const seenPredecessors = new Set<string>()
-      for (const predecessorId of task.predecessors ?? []) {
-        if (!this.#tasks.has(predecessorId)) {
-          throw new RangeError(`任务 ${id} 的前置任务不存在：${predecessorId}`)
+      for (const predecessorId of task.predecessors ?? EMPTY_IDS) {
+        if (!taskIndex.has(predecessorId)) {
+          throw new RangeError(`任务 ${task.id} 的前置任务不存在：${predecessorId}`)
         }
-        if (seenPredecessors.has(predecessorId)) continue
-        seenPredecessors.add(predecessorId)
-        const preds = predecessorSets.get(id)
-        if (preds) preds.push(predecessorId)
-        else predecessorSets.set(id, [predecessorId])
-        const succs = successorSets.get(predecessorId)
-        if (succs) succs.push(id)
-        else successorSets.set(predecessorId, [id])
+        const successors = this.#successors.get(predecessorId)
+        if (successors) successors.push(task.id)
+        else this.#successors.set(predecessorId, [task.id])
       }
     }
-    for (const [id, preds] of predecessorSets) this.#predecessors.set(id, preds)
-    for (const [id, succs] of successorSets) this.#successors.set(id, succs)
+
+    schedulerData.set(this, {
+      tasks,
+      taskIndex,
+      successors: this.#successors,
+      flatProject,
+    })
   }
 
   /** 基准版本号；每次有效提交递增，空变更提交不递增 */
@@ -303,19 +333,19 @@ export class GanttScheduler {
 
   /** 读取任务快照（深拷贝），不存在返回 undefined */
   getTask(taskId: string): GanttTask | undefined {
-    const task = this.#tasks.get(taskId)
+    const task = this.#taskById(taskId)
     return task ? cloneTask(task) : undefined
   }
 
   /** 读取全部基准任务快照（按构造顺序） */
   getTasks(): GanttTask[] {
-    return this.#orderList.map((id) => cloneTask(this.#tasks.get(id)!))
+    return this.#tasks.map((task) => cloneTask(task))
   }
 
   /** 计算编辑提议的差量预览，可重复调用且不修改基准 */
   preview(edit: TaskEdit): SchedulePreview {
     if (!edit || typeof edit.taskId !== 'string') throw new RangeError('edit.taskId 必须是字符串')
-    const baseEdited = this.#tasks.get(edit.taskId)
+    const baseEdited = this.#taskById(edit.taskId)
     if (!baseEdited) throw new RangeError(`任务不存在：${edit.taskId}`)
 
     const hasStart = edit.start !== undefined
@@ -425,8 +455,8 @@ export class GanttScheduler {
     const editedCandidate = applySchedule(baseEdited, scheduledEdit)
     if (sameTiming(editedCandidate, baseEdited)) return this.#emptyPreview(edit.taskId)
 
-    for (const predecessorId of this.#predecessors.get(edit.taskId) ?? []) {
-      const predecessor = this.#tasks.get(predecessorId)!
+    for (const predecessorId of baseEdited.predecessors ?? EMPTY_IDS) {
+      const predecessor = this.#taskById(predecessorId)!
       if (editedCandidate.start < predecessor.end) {
         return this.#blockedPreview(edit.taskId, {
           code: 'predecessor-constraint',
@@ -442,7 +472,7 @@ export class GanttScheduler {
     const overrides = new Map<string, GanttTask>([[edit.taskId, editedCandidate]])
     const dependencyQueue: string[] = [edit.taskId]
     let queueHead = 0
-    const taskCount = this.#tasks.size
+    const taskCount = this.#tasks.length
     const maxSteps = Math.max(1024, taskCount * taskCount + taskCount * 4)
     let steps = 0
     const propagationLimit = (): ScheduleBlockReason => ({
@@ -452,7 +482,7 @@ export class GanttScheduler {
     })
 
     const currentTask = (taskId: string): GanttTask =>
-      overrides.get(taskId) ?? this.#tasks.get(taskId)!
+      overrides.get(taskId) ?? this.#taskById(taskId)!
 
     while (true) {
       while (queueHead < dependencyQueue.length) {
@@ -460,16 +490,16 @@ export class GanttScheduler {
           return this.#finalizePreview(edit.taskId, overrides, [propagationLimit()])
         }
         const predecessorId = dependencyQueue[queueHead++]!
-        for (const successorId of this.#successors.get(predecessorId) ?? []) {
+        for (const successorId of this.#successors.get(predecessorId) ?? EMPTY_IDS) {
           const successor = currentTask(successorId)
           let requiredStart = -Infinity
           let limitingPredecessorId = predecessorId
-          for (const predId of this.#predecessors.get(successorId) ?? []) {
+          for (const predId of successor.predecessors ?? EMPTY_IDS) {
             const predecessor = currentTask(predId)
             let required = predecessor.end
             if (gapMode === 'preserve') {
-              const basePredecessor = this.#tasks.get(predId)!
-              const baseSuccessor = this.#tasks.get(successorId)!
+              const basePredecessor = this.#taskById(predId)!
+              const baseSuccessor = this.#taskById(successorId)!
               const originalGap = Math.max(0, baseSuccessor.start - basePredecessor.end)
               required = predecessor.end + originalGap
             }
@@ -549,7 +579,8 @@ export class GanttScheduler {
           if (left.start !== right.start) {
             targetId = left.start > right.start ? leftId : rightId
           } else {
-            targetId = this.#order.get(leftId)! >= this.#order.get(rightId)! ? leftId : rightId
+            targetId =
+              this.#taskIndex.get(leftId)! >= this.#taskIndex.get(rightId)! ? leftId : rightId
           }
         }
         if (targetId !== edit.taskId) targets.add(targetId)
@@ -620,13 +651,14 @@ export class GanttScheduler {
     }
     if (entry.changes.length === 0) return []
 
-    const prepared: { taskId: string; task: GanttTask }[] = entry.changes.map((change) => {
-      if (!this.#tasks.has(change.taskId)) {
+    const prepared = entry.changes.map((change) => {
+      const index = this.#taskIndex.get(change.taskId)
+      if (index === undefined) {
         throw new Error(`预览中的任务不存在：${change.taskId}`)
       }
-      return { taskId: change.taskId, task: cloneTask(change.after) }
+      return { index, task: cloneTask(change.after) }
     })
-    for (const item of prepared) this.#tasks.set(item.taskId, item.task)
+    for (const item of prepared) this.#tasks[item.index] = item.task
     this.#revision++
 
     return entry.changes.map((change) => ({
@@ -692,7 +724,7 @@ export class GanttScheduler {
       const policy = this.#policyFor(resourceId)
       const intervals: { taskId: string; start: number; end: number }[] = []
       for (const taskId of memberIds) {
-        const task = overrides.get(taskId) ?? this.#tasks.get(taskId)!
+        const task = overrides.get(taskId) ?? this.#taskById(taskId)!
         for (const segment of effectiveSegments(task)) {
           intervals.push({ taskId, start: segment.start, end: segment.end })
         }
@@ -747,12 +779,12 @@ export class GanttScheduler {
   ): TimeRange[] {
     const blockers: TimeRange[] = []
     const currentTask = (taskId: string): GanttTask =>
-      overrides.get(taskId) ?? this.#tasks.get(taskId)!
+      overrides.get(taskId) ?? this.#taskById(taskId)!
     // 下游任务会随依赖传导让位，不应作为当前任务避让的占用阻塞
     const descendants = this.#descendants(targetId)
-    for (const resourceId of target.resourceIds ?? []) {
+    for (const resourceId of target.resourceIds ?? EMPTY_IDS) {
       if (this.#policyFor(resourceId) === 'warn') continue
-      for (const otherId of this.#resourceTasks.get(resourceId) ?? []) {
+      for (const otherId of this.#resourceTasks.get(resourceId) ?? EMPTY_IDS) {
         if (otherId === targetId || descendants.has(otherId)) continue
         for (const segment of effectiveSegments(currentTask(otherId))) {
           blockers.push(segment)
@@ -764,12 +796,12 @@ export class GanttScheduler {
 
   #descendants(taskId: string): Set<string> {
     const result = new Set<string>()
-    const stack = [...(this.#successors.get(taskId) ?? [])]
+    const stack = [...(this.#successors.get(taskId) ?? EMPTY_IDS)]
     while (stack.length > 0) {
       const current = stack.pop()!
       if (result.has(current)) continue
       result.add(current)
-      for (const successor of this.#successors.get(current) ?? []) {
+      for (const successor of this.#successors.get(current) ?? EMPTY_IDS) {
         if (!result.has(successor)) stack.push(successor)
       }
     }
@@ -782,7 +814,7 @@ export class GanttScheduler {
     const stack = [taskId]
     while (stack.length > 0) {
       const current = stack.pop()!
-      for (const neighbor of this.#successors.get(current) ?? []) {
+      for (const neighbor of this.#successors.get(current) ?? EMPTY_IDS) {
         if (reachable.has(neighbor)) continue
         reachable.add(neighbor)
         stack.push(neighbor)
@@ -799,7 +831,7 @@ export class GanttScheduler {
       const frames: { id: string; children: string[]; index: number }[] = [
         {
           id: root,
-          children: (this.#successors.get(root) ?? []).filter((id) => reachable.has(id)),
+          children: (this.#successors.get(root) ?? EMPTY_IDS).filter((id) => reachable.has(id)),
           index: 0,
         },
       ]
@@ -813,7 +845,9 @@ export class GanttScheduler {
             path.push(child)
             frames.push({
               id: child,
-              children: (this.#successors.get(child) ?? []).filter((id) => reachable.has(id)),
+              children: (this.#successors.get(child) ?? EMPTY_IDS).filter((id) =>
+                reachable.has(id),
+              ),
               index: 0,
             })
           } else if (childState === 1) {
@@ -831,7 +865,12 @@ export class GanttScheduler {
   }
 
   #sortedIds(ids: Iterable<string>): string[] {
-    return [...ids].sort((a, b) => this.#order.get(a)! - this.#order.get(b)!)
+    return [...ids].sort((a, b) => this.#taskIndex.get(a)! - this.#taskIndex.get(b)!)
+  }
+
+  #taskById(taskId: string): GanttTask | undefined {
+    const index = this.#taskIndex.get(taskId)
+    return index === undefined ? undefined : this.#tasks[index]
   }
 
   #noFeasibleReason(taskId: string, earliestStart: number, duration: number): ScheduleBlockReason {
@@ -870,7 +909,7 @@ export class GanttScheduler {
     const publicChanges: TaskChange[] = []
     const internal: { taskId: string; before: GanttTask; after: GanttTask }[] = []
     for (const taskId of this.#sortedIds(overrides.keys())) {
-      const before = this.#tasks.get(taskId)!
+      const before = this.#taskById(taskId)!
       const after = overrides.get(taskId)!
       if (sameTiming(before, after)) continue
       const beforeCopy = cloneTask(before)

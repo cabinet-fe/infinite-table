@@ -399,3 +399,28 @@ describe('TaskIndex：10 万任务密集聚合与稀疏查询', () => {
     expect(narrow.tasks.length).toBeLessThan(50)
   })
 })
+
+describe('TimeAxis：Date 最小值附近的向下对齐刻度', () => {
+  const MIN_DATE = -8_640_000_000_000_000
+
+  function validTicks(axis: TimeAxis, minSpacingPx?: number) {
+    const ticks = minSpacingPx === undefined ? axis.ticks() : axis.ticks({ minSpacingPx })
+    for (const tick of ticks) {
+      expect(Number.isFinite(tick.time)).toBe(true)
+      expect(Number.isFinite(tick.x)).toBe(true)
+      expect(tick.time).toBeGreaterThanOrEqual(MIN_DATE)
+      expect(tick.time).toBeGreaterThanOrEqual(axis.start)
+      expect(tick.time).toBeLessThan(axis.end)
+      expect(tick.label).not.toContain('NaN')
+    }
+    return ticks
+  }
+
+  it('21 天窗口与 365 天窗口跳过非法首刻度并从合法刻度起产出', () => {
+    const dayAxis = new TimeAxis(MIN_DATE, MIN_DATE + 21 * 86_400_000, 500)
+    expect(validTicks(dayAxis).length).toBeGreaterThan(0)
+    const yearAxis = new TimeAxis(MIN_DATE, MIN_DATE + 365 * 86_400_000, 1200)
+    expect(validTicks(yearAxis).length).toBeGreaterThan(0)
+    expect(validTicks(yearAxis, 100).length).toBeGreaterThan(0)
+  })
+})

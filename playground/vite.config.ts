@@ -19,10 +19,11 @@ export default defineConfig({
   },
   build: {
     rolldownOptions: {
-      // MPA：示例主应用 + 量化基准页两个 html 入口
+      // MPA：示例主应用 + 量化基准页与甘特量测页三个 html 入口
       input: {
         index: fileURLToPath(new URL('./index.html', import.meta.url)),
         bench: fileURLToPath(new URL('./bench.html', import.meta.url)),
+        'gantt-bench': fileURLToPath(new URL('./gantt-bench.html', import.meta.url)),
       },
     },
   },

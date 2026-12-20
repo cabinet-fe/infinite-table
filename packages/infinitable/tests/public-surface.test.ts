@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import * as ganttEntry from '../src/gantt'
 import * as mainEntry from '../src/index'
 import * as pivotEntry from '../src/pivot'
 import * as sheetEntry from '../src/sheet'
@@ -538,5 +539,102 @@ describe('infinitable ./pivot 子路径导出面冻结', () => {
     const { values, types } = parseNamedExports(readFileSync(join(srcDir, 'pivot.ts'), 'utf8'))
     expect(types).toEqual([...PIVOT_ENTRY_TYPES].sort())
     expect(values).toEqual(Object.keys(pivotEntry).sort())
+  })
+})
+
+// ---- 显式快照：./gantt 子路径（@infinitable/gantt 白名单全量）----
+
+const GANTT_ENTRY_VALUES = [
+  'GanttGrid',
+  'GanttRowLayout',
+  'GanttScheduler',
+  'MAX_SEARCH_MS',
+  'TIME_PRECISION_MS',
+  'TaskIndex',
+  'TimeAxis',
+  'createGanttTheme',
+  'defaultGanttTheme',
+  'scheduleWork',
+]
+
+const GANTT_ENTRY_TYPES = [
+  'ConflictPolicy',
+  'GapMode',
+  'GanttBucketHit',
+  'GanttDependencyPaintInfo',
+  'GanttDependencyPainter',
+  'GanttDragEndResult',
+  'GanttDragMode',
+  'GanttDragPreview',
+  'GanttDragStart',
+  'GanttFrameTimeline',
+  'GanttGridEvents',
+  'GanttGridFrame',
+  'GanttGridFrameRow',
+  'GanttGridFrameStats',
+  'GanttGridOptions',
+  'GanttHit',
+  'GanttMilestonePaintInfo',
+  'GanttMilestonePainter',
+  'GanttResource',
+  'GanttRow',
+  'GanttRowFrame',
+  'GanttRowFrameItem',
+  'GanttRowHit',
+  'GanttRowLayoutOptions',
+  'GanttRowRect',
+  'GanttRowWindow',
+  'GanttSchedulerOptions',
+  'GanttTask',
+  'GanttTaskBarPaintInfo',
+  'GanttTaskBarPainter',
+  'GanttTaskColors',
+  'GanttTaskHit',
+  'GanttTaskStyle',
+  'GanttTaskStyleContext',
+  'GanttTaskStyleResolver',
+  'GanttTaskVisualState',
+  'GanttTheme',
+  'GanttThemeOverride',
+  'GanttTickPaintInfo',
+  'GanttTickPainter',
+  'GanttViewMode',
+  'GanttWheelInput',
+  'RangeCalendar',
+  'ScheduleBlockReason',
+  'ScheduleConflict',
+  'SchedulePreview',
+  'ShiftRange',
+  'TaskChange',
+  'TaskDensityResult',
+  'TaskDetailResult',
+  'TaskEdit',
+  'TaskIndexOptions',
+  'TaskQueryResult',
+  'TimeAxisOptions',
+  'TimePrecision',
+  'TimeRange',
+  'TimeTick',
+  'TimeTickOptions',
+  'TimeTickUnit',
+  'VisibleTask',
+  'WeeklyCalendar',
+  'WorkingCalendar',
+]
+
+describe('infinitable ./gantt 子路径导出面冻结', () => {
+  it('源码不含 export *（星号转售禁令）且不进入主入口', () => {
+    expect(readFileSync(join(srcDir, 'gantt.ts'), 'utf8')).not.toContain('export *')
+    expect(readFileSync(join(srcDir, 'index.ts'), 'utf8')).not.toContain('@infinitable/gantt')
+  })
+
+  it('值导出集合与显式快照一致', () => {
+    expect(Object.keys(ganttEntry).sort()).toEqual([...GANTT_ENTRY_VALUES].sort())
+  })
+
+  it('类型导出集合与显式快照一致', () => {
+    const { values, types } = parseNamedExports(readFileSync(join(srcDir, 'gantt.ts'), 'utf8'))
+    expect(types).toEqual([...GANTT_ENTRY_TYPES].sort())
+    expect(values).toEqual(Object.keys(ganttEntry).sort())
   })
 })

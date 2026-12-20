@@ -70,6 +70,10 @@
         "@cat-kit/core": "^1.2.1",
       },
     },
+    "packages/gantt": {
+      "name": "@infinitable/gantt",
+      "version": "0.0.0",
+    },
     "packages/grid": {
       "name": "@infinitable/grid",
       "version": "0.0.0",
@@ -83,6 +87,7 @@
       "version": "0.4.0",
       "devDependencies": {
         "@infinitable/formulas": "workspace:*",
+        "@infinitable/gantt": "workspace:*",
         "@infinitable/grid": "workspace:*",
         "@infinitable/pivot": "workspace:*",
         "@infinitable/plugins": "workspace:*",
@@ -158,6 +163,7 @@
       "name": "@infinitable/playground",
       "version": "0.0.0",
       "dependencies": {
+        "@infinitable/gantt": "workspace:*",
         "@infinitable/grid": "workspace:*",
         "@infinitable/pivot": "workspace:*",
         "@infinitable/plugins": "workspace:*",
@@ -420,6 +426,8 @@
     "@iconify/utils": ["@iconify/utils@3.1.7", "", { "dependencies": { "@antfu/install-pkg": "^2.0.1", "@iconify/types": "^2.0.0", "import-meta-resolve": "^4.2.0" } }, "sha512-JZHlwdID+dy+lTgbYC8NEC4zeugqeYsc6jewvzb4c58kHauJn+X7rNwQjxz5p2qSjqaEeQoLkCIQ9v/H4PK0/w=="],
 
     "@infinitable/formulas": ["@infinitable/formulas@workspace:packages/formulas"],
+
+    "@infinitable/gantt": ["@infinitable/gantt@workspace:packages/gantt"],
 
     "@infinitable/grid": ["@infinitable/grid@workspace:packages/grid"],
 

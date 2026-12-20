@@ -6,8 +6,8 @@
  * - TaskIndex：单行任务区间索引，低密度枚举相交任务并给出 lane，
  *   高密度按像素桶精确统计分布，避免逐帧遍历大量任务。
  */
-import type { TimeRange } from './calendar'
-import type { GanttTask } from './types'
+import type { TimeRange } from './calendar.js'
+import type { GanttTask } from './types.js'
 
 const MINUTE_MS = 60 * 1000
 const HOUR_MS = 60 * MINUTE_MS
@@ -256,8 +256,11 @@ export class TimeAxis {
 
     const ticks: TimeTick[] = []
     const push = (time: number): boolean => {
-      if (!Number.isFinite(time) || time < MIN_DATE_MS || time > MAX_DATE_MS) return false
+      if (!Number.isFinite(time)) return false
+      if (time > MAX_DATE_MS) return false
       if (time >= this.#end) return false
+      // 接近 Date 最小值时向下对齐可能落到合法范围之前：跳过该刻度继续前进，而非终止整轮
+      if (time < MIN_DATE_MS) return time < this.#start
       if (time >= this.#start) {
         ticks.push({
           time,
@@ -275,6 +278,13 @@ export class TimeAxis {
         let year = Math.floor(new Date(this.#start).getUTCFullYear() / step) * step
         while (true) {
           const time = utcTimestamp(year, 0)
+          if (Number.isNaN(time)) {
+            if (year < 0) {
+              year += step
+              continue
+            }
+            break
+          }
           if (!push(time)) break
           year += step
         }
@@ -290,6 +300,13 @@ export class TimeAxis {
           const year = Math.floor(monthIndex / 12)
           const month = monthIndex - year * 12
           const time = utcTimestamp(year, month)
+          if (Number.isNaN(time)) {
+            if (year < 0) {
+              monthIndex += step
+              continue
+            }
+            break
+          }
           if (!push(time)) break
           monthIndex += step
         }

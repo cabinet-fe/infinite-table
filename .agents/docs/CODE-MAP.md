@@ -14,7 +14,8 @@
 | plugins | `packages/plugins` | 图表、水印与打印 | `src/chart/`、`src/watermark/`、`src/print/` |
 | pivot | `packages/pivot` | `PivotModel` 聚合与 `PivotGrid` 树形表头、折叠和下钻 | `src/pivot-model.ts`、`src/pivot-grid.ts` |
 | sheet | `packages/sheet` | 工作簿、命令、重算、`SheetGrid` 与 XLSX/CSV 导入导出 | `src/core/workbook.ts`、`src/grid/sheet-grid.ts`、`src/io.ts` |
-| infinitable | `packages/infinitable` | 唯一 npm 发布包。主入口和 `./sheet`、`./sheet/io`、`./pivot` 子路径 | `src/index.ts`、`src/sheet.ts`、`src/sheet-io.ts`、`src/pivot.ts` |
+| gantt | `packages/gantt` | 框架无关甘特排期与视图引擎：工作日历、依赖传导、行布局、时间轴与 Canvas 绘制 | `src/scheduler.ts`、`src/gantt-grid.ts` |
+| infinitable | `packages/infinitable` | 唯一 npm 发布包。主入口和 `./sheet`、`./sheet/io`、`./pivot`、`./gantt` 子路径 | `src/index.ts`、`src/sheet.ts`、`src/sheet-io.ts`、`src/pivot.ts`、`src/gantt.ts` |
 | playground | `playground` | React 示例、架构走读、性能基准与浏览器自检 | `src/main.tsx`、`bench.html`、`scripts/smoke.mjs` |
 | website | `website` | VitePress 文档站与交互示例 | `.vitepress/config.mts`、`index.md` |
 | print-form-designer | `apps/print-form-designer` | 打印模板设计、数据集管理和打印预览 | `src/main.tsx`、`src/server/index.ts` |

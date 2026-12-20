@@ -631,3 +631,72 @@ describe('百万行扁平数据', () => {
     expect(layout.scrollTop).toBe(14_000_010 + 92)
   })
 })
+
+describe('批量行高更新锚点', () => {
+  it('同批一行缩小、一行放大保持滚动位置，与修改顺序无关', () => {
+    for (const updates of [
+      [
+        ['A', 32],
+        ['B', 60],
+      ],
+      [
+        ['B', 60],
+        ['A', 32],
+      ],
+    ] as const) {
+      const layout = new GanttRowLayout(
+        [
+          { id: 'H', label: 'H' },
+          { id: 'A', label: 'A' },
+          { id: 'B', label: 'B' },
+        ],
+        { viewportHeight: 152, headerHeight: 44, rowHeight: 32, overscan: 0 },
+      )
+      layout.setRightHeight('A', 60)
+      layout.setScrollTop(16)
+      expect(layout.totalHeight).toBe(124)
+      expect(layout.maxScrollTop).toBe(16)
+      expect(layout.getRowRectById('H')).toMatchObject({ top: 0, y: 28, height: 32 })
+
+      layout.batchHeightUpdates(() => {
+        for (const [id, height] of updates) layout.setRightHeight(id, height)
+      })
+
+      expect(layout.scrollTop).toBe(16)
+      expect(layout.totalHeight).toBe(124)
+      expect(layout.getRowRectById('H')).toMatchObject({ top: 0, y: 28, height: 32 })
+      expect(layout.getRowRectById('A')!.height).toBe(32)
+      expect(layout.getRowRectById('B')!.height).toBe(60)
+    }
+  })
+
+  it('批次内上方行改高保留行内偏移，末尾统一 clamp 到新滚动边界', () => {
+    const layout = new GanttRowLayout(flatRows(6, 'r'), {
+      viewportHeight: 20 + 120,
+      headerHeight: 20,
+      rowHeight: 20,
+      overscan: 0,
+    })
+    layout.batchHeightUpdates(() => {
+      for (const row of flatRows(6, 'r')) layout.setRightHeight(row.id, 40)
+    })
+    layout.setScrollTop(85)
+    expect(layout.getRowRectById('r2')).toMatchObject({ top: 80, y: 15 })
+
+    layout.batchHeightUpdates(() => {
+      layout.setRightHeight('r0', 80)
+      layout.setRightHeight('r1', 20)
+      layout.setRightHeight('r4', 60)
+    })
+    expect(layout.scrollTop).toBe(105)
+    expect(layout.getRowRectById('r2')).toMatchObject({ top: 100, y: 15 })
+
+    layout.batchHeightUpdates(() => {
+      layout.setRightHeight('r0', 20)
+      layout.setRightHeight('r4', 20)
+      layout.setRightHeight('r5', 20)
+    })
+    expect(layout.totalHeight).toBe(20 + 20 + 40 + 40 + 20 + 20)
+    expect(layout.scrollTop).toBe(layout.maxScrollTop)
+  })
+})

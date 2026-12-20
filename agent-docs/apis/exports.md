@@ -1,17 +1,17 @@
 ---
 title: 导出面判据与清单
-description: infinitable 对外导出面的判定判据、逐项清单（导出/不导出与理由）、core 拆分与 0.4.0 协议重塑迁移登记（无兼容层，破坏性变更明示）、移出项与过渡方案、0.1.x 已发布使用者兼容结论。主入口（render/grid/protocol/table/formulas/plugins 六层显式转售）、./sheet 子路径（@infinitable/sheet 白名单）、./sheet/io 子路径（XLSX/CSV 导入导出）与 ./pivot 子路径（@infinitable/pivot 白名单）的符号集合由 packages/infinitable/tests/public-surface.test.ts 快照冻结。
+description: infinitable 对外导出面的判定判据、逐项清单（导出/不导出与理由）、core 拆分与 0.4.0 协议重塑迁移登记（无兼容层，破坏性变更明示）、移出项与过渡方案、0.1.x 已发布使用者兼容结论。主入口（render/grid/protocol/table/formulas/plugins 六层显式转售）、./sheet 子路径（@infinitable/sheet 白名单）、./sheet/io 子路径（XLSX/CSV 导入导出）、./pivot 子路径（@infinitable/pivot 白名单）与独立 ./gantt 子路径（@infinitable/gantt 白名单，不并入主入口）的符号集合由 packages/infinitable/tests/public-surface.test.ts 快照冻结。
 aliases: [exports, 导出面, 公共 API, public surface, API 面, 导出清单]
-keywords: [导出面, public API, export, 快照冻结, public-surface, 显式导出, 星号导出, 0.1.x, 兼容性, CellRef, CellAddress, GridReadView, ScrollbarOptions, ScrollbarMode, 移出, deprecation, core 拆分, grid, table, EngineAssembly, TableEngine, createSnapshotPrintSource, derivePrintableArea, dashedLine, roundRectPath, sheet/io, 引擎装配协议]
+keywords: [导出面, public API, export, 快照冻结, public-surface, 显式导出, 星号导出, 0.1.x, 兼容性, CellRef, CellAddress, GridReadView, ScrollbarOptions, ScrollbarMode, 移出, deprecation, core 拆分, grid, table, EngineAssembly, TableEngine, createSnapshotPrintSource, derivePrintableArea, dashedLine, roundRectPath, sheet/io, 引擎装配协议, GanttGrid, GanttScheduler, gantt]
 ---
 
 # 导出面判据与清单
 
-infinitable 对外有四个发布入口：主入口 `infinitable`（npm 单包，re-export render / grid / protocol / table / formulas / plugins 六层公共 API）、子路径 `infinitable/sheet`（`@infinitable/sheet` 白名单全量转售）、子路径 `infinitable/sheet/io`（XLSX / CSV 导入导出与快照替换，0.4.0 起自 `./sheet` 拆出，只用 `Sheet` / `Workbook` / `SheetGrid` 的宿主不再加载 XLSX 解析库）与子路径 `infinitable/pivot`（`@infinitable/pivot` 白名单全量转售——透视表领域引擎，下游不依赖仓内私有包 `@infinitable/pivot`）。四个入口的导出符号集合由 `packages/infinitable/tests/public-surface.test.ts` 以显式快照冻结——增删导出必须显式改快照才能通过，防止内部实现经星号转售泄漏成事实公共 API。源码同时断言各入口不含星号导出语句（仓内 grep `export *` 于 `packages/infinitable/src/` 应零命中）。
+infinitable 对外有五个发布入口：主入口 `infinitable`（npm 单包，re-export render / grid / protocol / table / formulas / plugins 六层公共 API）、子路径 `infinitable/sheet`（`@infinitable/sheet` 白名单全量转售）、子路径 `infinitable/sheet/io`（XLSX / CSV 导入导出与快照替换，0.4.0 起自 `./sheet` 拆出，只用 `Sheet` / `Workbook` / `SheetGrid` 的宿主不再加载 XLSX 解析库）、子路径 `infinitable/pivot`（`@infinitable/pivot` 白名单全量转售——透视表领域引擎，下游不依赖仓内私有包 `@infinitable/pivot`）与独立子路径 `infinitable/gantt`（`@infinitable/gantt` 白名单全量转售——框架无关甘特引擎，不并入主入口，不实现 `EngineAssembly`，不参与共享 `engine` chunk/插件/打印协议）。五个入口的导出符号集合由 `packages/infinitable/tests/public-surface.test.ts` 以显式快照冻结——增删导出必须显式改快照才能通过，防止内部实现经星号转售泄漏成事实公共 API。源码同时断言各入口不含星号导出语句（仓内 grep `export *` 于 `packages/infinitable/src/` 应零命中）。
 
 ## 判据
 
-各发布入口（主入口 / `./sheet` / `./sheet/io` / `./pivot` 子路径）与各子包 `src/index.ts` 同一判据，逐项判定：
+各发布入口（主入口 / `./sheet` / `./sheet/io` / `./pivot` / `./gantt` 子路径）与各子包 `src/index.ts` 同一判据，逐项判定：
 
 **导出**——稳定公共 API：
 
@@ -77,9 +77,27 @@ infinitable 对外有四个发布入口：主入口 `infinitable`（npm 单包�
 | 领域词汇 | 类型 `PivotDimension`（分组字段）、`PivotMeasure`（聚合字段：key/title/field/agg/width）、`PivotAggregator`（聚合器枚举）、`PivotRecord`（记录，与 DataRecord 同形）、`PivotCellDrillEvent`（双击下钻事件载荷） |
 | 冒烟锚点常量 | `PIVOT_ROW_HEIGHT`、`PIVOT_HEADER_BACKGROUND`、`PIVOT_SUBTOTAL_BACKGROUND`、`PIVOT_GRAND_BACKGROUND`（行高与表头/折叠载体/总计行底色，playground 冒烟像素断言锚点） |
 
+## ./gantt 子路径逐项清单（src/gantt.ts，10 值 + 62 类型）
+
+与 `packages/gantt/src/index.ts` 白名单同步维护（同判据、同集合）。`@infinitable/gantt` 是框架无关的独立甘特引擎，不依赖 `ListTable`，不实现 `EngineAssembly`，不并入主入口 bundle 或共享 `engine` chunk，也不参与协议插件/打印；本子路径即其唯一对外发布面（包本体 private 不发布）。分组与理由：
+
+| 分组 | 符号 |
+| --- | --- |
+| 调度与日历值 | `GanttScheduler`（UTC 基准任务、日历交集排期、FS 依赖传导与资源冲突策略，preview 差量预览 / commit 原子提交）、`scheduleWork`（在日历交集内排入工时，连续或可中断）、`MAX_SEARCH_MS`（10 年搜索上限）、`TIME_PRECISION_MS`（day / hour / minute 毫秒步长） |
+| 布局/时间轴/索引值 | `GanttRowLayout`（树形行折叠与可变行高虚拟布局，Fenwick 前缀和）、`TimeAxis`（时间↔像素、指针锚定缩放、UTC 自适应刻度）、`TaskIndex`（单行任务区间索引，低密度枚举 / 高密度像素桶） |
+| 视图与主题值 | `GanttGrid`（原生 Canvas 注入的甘特视图：帧快照、左栏共享、拖动预览与提交、主题/自绘钩子）、`createGanttTheme` / `defaultGanttTheme`（语义 token 品牌色与默认主题） |
+| 排期与任务类型 | 类型 `GanttTask`、`GanttResource`、`GanttSchedulerOptions`、`TaskEdit`、`TaskChange`、`SchedulePreview`、`ScheduleConflict`、`ScheduleBlockReason`、`ConflictPolicy`、`GapMode`、`TimePrecision` |
+| 日历类型 | 类型 `TimeRange`、`ShiftRange`、`WeeklyCalendar`、`RangeCalendar`、`WorkingCalendar` |
+| 布局类型 | 类型 `GanttRow`、`GanttRowLayoutOptions`、`GanttRowRect`、`GanttRowWindow`、`GanttRowFrame`、`GanttRowFrameItem` |
+| 时间轴与索引类型 | 类型 `TimeAxisOptions`、`TimeTick`、`TimeTickOptions`、`TimeTickUnit`、`VisibleTask`、`TaskDetailResult`、`TaskDensityResult`、`TaskQueryResult`、`TaskIndexOptions` |
+| 视图/帧/命中/拖动类型 | 类型 `GanttViewMode`、`GanttGridOptions`、`GanttGridFrame`、`GanttGridFrameRow`、`GanttGridFrameStats`、`GanttFrameTimeline`、`GanttGridEvents`、`GanttDragMode`、`GanttDragStart`、`GanttDragPreview`、`GanttDragEndResult`、`GanttWheelInput`、`GanttHit`、`GanttTaskHit`、`GanttBucketHit`、`GanttRowHit` |
+| 主题与自绘类型 | 类型 `GanttTheme`、`GanttThemeOverride`、`GanttTaskStyle`、`GanttTaskStyleContext`、`GanttTaskStyleResolver`、`GanttTaskColors`、`GanttTaskVisualState`、`GanttTaskBarPaintInfo`、`GanttTaskBarPainter`、`GanttMilestonePaintInfo`、`GanttMilestonePainter`、`GanttDependencyPaintInfo`、`GanttDependencyPainter`、`GanttTickPaintInfo`、`GanttTickPainter` |
+
+`public-surface.test.ts` 的 `./gantt` 快照为 10 值 + 62 类型，并额外断言主入口源码不含 `@infinitable/gantt`；`check-package-exports.mjs` 第 8 条校验 `dist/gantt.js` 可导入 `GanttGrid`/`GanttScheduler`/`GanttRowLayout`/`TimeAxis` 且无 `@infinitable/*` 裸引用（不要求共享 `engine` chunk）。
+
 ## 各子包 src/index.ts 复核结论
 
-`packages/{render,grid,protocol,table,formulas,plugins,sheet,pivot}` 各包公共入口按同一判据复核：原 core 公共面在 P4 拆分时逐项重判后按定义层落入 grid（合并/选区/主题/样式词汇/浮动对象/滚动条配置/区域交互几何）与 table（表格主体/编辑/媒体/插件契约），集合不变零移出；协议契约类型独立为 `@infinitable/protocol` 契约包（纯类型零运行时，0.4.0 协议归位起）；plugins 零 `@infinitable/table` 依赖（协议契约类型自 protocol 转出，chart 经 `resolveCellChart` 构造缝注入）。子包公共面同时是主入口显式清单的来源与插件红线边界（`docs/plugin-interface-map.md`：插件包只允许依赖 table/grid 公共入口显式导出的 API）。
+`packages/{render,grid,protocol,table,formulas,plugins,sheet,pivot,gantt}` 各包公共入口按同一判据复核：原 core 公共面在 P4 拆分时逐项重判后按定义层落入 grid（合并/选区/主题/样式词汇/浮动对象/滚动条配置/区域交互几何）与 table（表格主体/编辑/媒体/插件契约），集合不变零移出；协议契约类型独立为 `@infinitable/protocol` 契约包（纯类型零运行时，0.4.0 协议归位起）；plugins 零 `@infinitable/table` 依赖（协议契约类型自 protocol 转出，chart 经 `resolveCellChart` 构造缝注入）。子包公共面同时是主入口显式清单的来源与插件红线边界（`docs/plugin-interface-map.md`：插件包只允许依赖 table/grid 公共入口显式导出的 API）。
 
 快照纯变换与打印几何下沉轮子包面新增登记（全部纯新增，无删除无签名变更）：`@infinitable/sheet` 增快照级纯变换与打印供数组——`snapshotContentBounds`/`clampSnapshotToBounds`（类型 `ContentBounds`）、`insertSnapshotRows`/`deleteSnapshotRows`（快照行平移，不平移公式引用，与命令级结构变更有意分叉）、`createSnapshotPrintSource`（0.4.0 起返回协议 `GridReadView`；当时的 sheet 侧 `PrintSource` 类型已随协议重塑删除）；`@infinitable/plugins` 增 `derivePrintableArea`（类型 `PrintableArea`）；`@infinitable/render` 增 `dashedLine`/`roundRectPath`（类型 `DashPattern`/`DashLineContext`/`RoundRectPathContext`）。本组符号随发布入口一并转出：`dashedLine`/`roundRectPath`（+3 类型）与 `derivePrintableArea`（+类型 `PrintableArea`）入主入口，快照级版面/打印供数 7 符号入 `./sheet` 子路径白名单；`public-surface.test.ts` 冻结快照已同步显式更新（主入口 40→43 值 + 96→100 类型；`./sheet` 83→88 值 + 96→98 类型）。逐项事实见 `apis/sheet.md` / `apis/print-plugin.md` / `apis/render-engine.md`。
 
@@ -106,8 +124,8 @@ infinitable 对外有四个发布入口：主入口 `infinitable`（npm 单包�
 - **`createEnginePrintSource` 移除**：print 插件 `source` 变为可选，缺省取挂载引擎 `capabilities.gridRead`；宿主打印引擎实例不再需要独立适配器函数。
 - **公式面新增**：`evaluateAst` 重新转出、`FormulaLookupCache`（值）与 `FormulaEvaluateOptions` / `ExactLookupIndex`（类型）转出。
 - **其他新增**：grid `cellKey`、`FloatAnchor` / `FloatGeometry`；table `CellEditor` / `CellEditorSession`、`ColHeaderClickEvent` / `ColHeaderClickListener`、`FloatDragEndEvent`；plugins `ChartCellMedia` / `ChartCellMediaSize`、`WatermarkPluginOptions`；render `CanvasFactory`。
-- **打包语义（0.4.0 起）**：`infinitable` 声明 `sideEffects: false`——打包器可安全摇掉未用到的导出；主入口与 `infinitable/sheet` 各自内联的引擎实现收敛为共享 chunk，跨入口 `instanceof` 同名类（`ListTable`/`MergeCellMap`/`MergeOverlapError`）判定成立（`infinitable/pivot` 同受益）。
-- **终态快照规模**：主入口 56 值 + 135 类型；`./sheet` 82 值 + 103 类型；`./sheet/io` 6 值 + 1 类型；`./pivot` 6 值 + 8 类型。
+- **打包语义（0.4.0 起）**：`infinitable` 声明 `sideEffects: false`——打包器可安全摇掉未用到的导出；主入口与 `infinitable/sheet` 各自内联的引擎实现收敛为共享 chunk，跨入口 `instanceof` 同名类（`ListTable`/`MergeCellMap`/`MergeOverlapError`）判定成立（`infinitable/pivot` 同受益；`./gantt` 独立打包，不参与共享 engine chunk/跨入口类身份契约）。
+- **终态快照规模**：主入口 56 值 + 135 类型；`./sheet` 82 值 + 103 类型；`./sheet/io` 6 值 + 1 类型；`./pivot` 6 值 + 8 类型；`./gantt` 10 值 + 62 类型。
 
 ## 移出项与过渡方案
 
@@ -127,4 +145,4 @@ infinitable 对外有四个发布入口：主入口 `infinitable`（npm 单包�
 - **./sheet 子路径**：纯新增 `ScrollbarOptions`（配合 `SheetGridOptions.scrollbar` 全形态透传）；既有 import 不受影响。
 - **新增能力**：`ScrollbarMode` 与 `ScrollbarOptions.mode`（`'canvas'` 缺省 / `'native'` 原生滚动条档）随主入口与 `./sheet` 子路径一并导出；缺省 `'canvas'` 与旧语义完全一致。
 - **升级路径**：无需任何代码改动即可升级；启用原生滚动条见 `apis/list-table.md` 滚动条节与 `apis/sheet.md` 注意事项的滚动条透传条目。
-- **维护约束**：自 0.1.4 起主入口与 `./sheet` 的导出集合被 `packages/infinitable/tests/public-surface.test.ts` 快照冻结——新增/移除导出须同步改快照、速查表（`agent-docs/index.md`）与本文档清单；dist 类型垫片由 `packages/infinitable/scripts/build-types.mjs` 从 src 同口径生成（公共入口与深路径裸说明符均改写为 dist/types 内相对路径），`bun run build` 后 `node scripts/check-package-exports.mjs` 校验外部消费姿态。
+- **维护约束**：自 0.1.4 起主入口与 `./sheet` 的导出集合被 `packages/infinitable/tests/public-surface.test.ts` 快照冻结（后增 `./sheet/io`、`./pivot`、`./gantt` 子路径同受冻结）——新增/移除导出须同步改快照、速查表（`agent-docs/index.md`）与本文档清单；dist 类型垫片由 `packages/infinitable/scripts/build-types.mjs` 从 src 同口径生成（公共入口与深路径裸说明符均改写为 dist/types 内相对路径），`bun run build` 后 `node scripts/check-package-exports.mjs` 校验外部消费姿态。

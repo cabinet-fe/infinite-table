@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN" data-bench-status="idle">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>infinitable Gantt 量测</title>
+    <style>
+      :root {
+        font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        color: #0f172a;
+        background: #f1f5f9;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      #app {
+        max-width: 1320px;
+        margin: 0 auto;
+        padding: 18px 20px 32px;
+      }
+      .topbar {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 22px;
+        letter-spacing: 0.01em;
+      }
+      h2 {
+        margin: 20px 0 8px;
+        font-size: 15px;
+      }
+      .sub {
+        margin: 0;
+        color: #475569;
+        font-size: 13px;
+      }
+      .status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex: 0 0 auto;
+        padding: 7px 12px;
+        border-radius: 999px;
+        border: 1px solid #cbd5e1;
+        background: #fff;
+        color: #334155;
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .status .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #94a3b8;
+      }
+      .status[data-status='running'] {
+        border-color: #f59e0b;
+        background: #fffbeb;
+        color: #92400e;
+      }
+      .status[data-status='running'] .dot {
+        background: #f59e0b;
+        animation: pulse 1s ease-in-out infinite;
+      }
+      .status[data-status='done'] {
+        border-color: #16a34a;
+        background: #f0fdf4;
+        color: #166534;
+      }
+      .status[data-status='done'] .dot {
+        background: #16a34a;
+      }
+      .status[data-status='failed'] {
+        border-color: #dc2626;
+        background: #fef2f2;
+        color: #991b1b;
+      }
+      .status[data-status='failed'] .dot {
+        background: #dc2626;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.35;
+        }
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 14px;
+      }
+      button {
+        padding: 8px 13px;
+        border-radius: 7px;
+        border: 1px solid #2563eb;
+        background: #2563eb;
+        color: #fff;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: #1d4ed8;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button[data-scenario='flat-1m'] {
+        border-color: #b45309;
+        background: #b45309;
+      }
+      button[data-scenario='flat-1m']:hover:not(:disabled) {
+        background: #92400e;
+      }
+      button[data-scenario='dense-100k'] {
+        border-color: #0f766e;
+        background: #0f766e;
+      }
+      button[data-scenario='dense-100k']:hover:not(:disabled) {
+        background: #115e59;
+      }
+      .toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: 6px;
+        font-size: 13px;
+        color: #334155;
+        cursor: pointer;
+      }
+      .hint {
+        flex-basis: 100%;
+        color: #64748b;
+        font-size: 12px;
+        line-height: 1.6;
+        overflow-wrap: anywhere;
+      }
+      .stage {
+        margin: 10px 0;
+        min-height: 20px;
+        color: #334155;
+        font-size: 13px;
+      }
+      .viewport-shell {
+        overflow-x: auto;
+        padding-bottom: 4px;
+      }
+      .gantt-viewport {
+        position: relative;
+        display: flex;
+        align-items: flex-start;
+        overflow: hidden;
+        border-radius: 8px;
+        background: #fff;
+        box-shadow:
+          0 0 0 1px #94a3b8,
+          0 1px 3px rgb(15 23 42 / 12%);
+      }
+      .gantt-left {
+        position: relative;
+        flex: 0 0 auto;
+        overflow: hidden;
+        border-right: 1px solid #94a3b8;
+        background: #f8fafc;
+      }
+      .left-header {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 10px;
+        border-bottom: 1px solid #94a3b8;
+        background: #e2e8f0;
+        color: #334155;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      #gantt-left-rows {
+        position: absolute;
+        inset: 0;
+      }
+      .gantt-row {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-right: 10px;
+        border-bottom: 1px solid #e2e8f0;
+        color: #1e293b;
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        will-change: transform;
+      }
+      .gantt-row.even {
+        background: #ffffff;
+      }
+      .gantt-row.odd {
+        background: #f8fafc;
+      }
+      .gantt-row.tall {
+        align-items: flex-start;
+        padding-top: 11px;
+      }
+      .row-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-variant-numeric: tabular-nums;
+      }
+      .row-count {
+        flex: 0 0 auto;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: #e2e8f0;
+        color: #475569;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+      .gantt-canvas {
+        display: block;
+        flex: 0 0 auto;
+      }
+      .error {
+        margin: 10px 0 0;
+        min-height: 20px;
+        color: #b91c1c;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .output pre {
+        margin: 0;
+        padding: 12px 14px;
+        overflow: auto;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        background: #0f172a;
+        color: #e2e8f0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+      }
+      #result-json {
+        max-height: 420px;
+        resize: vertical;
+      }
+      details {
+        margin-top: 10px;
+      }
+      summary {
+        cursor: pointer;
+        color: #334155;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      details pre {
+        margin-top: 8px !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="app">
+      <header class="topbar">
+        <div>
+          <h1>infinitable Gantt 量测页</h1>
+          <p class="sub">
+            真实虚拟 DOM 左栏（仅帧窗口行）+ Canvas 右侧，共用 GanttGrid 帧快照 · 真实 rAF 采样 ·
+            固定种子与视口
+          </p>
+        </div>
+        <div id="status" class="status" data-status="idle" role="status" aria-live="polite">
+          <span class="dot"></span>
+          <span id="status-text">待运行</span>
+        </div>
+      </header>
+
+      <section class="controls" aria-label="场景控制">
+        <button type="button" data-scenario="flat-100k">10 万任务 · 扁平行</button>
+        <button type="button" data-scenario="flat-1m">100 万任务 · 扁平行</button>
+        <button type="button" data-scenario="dense-100k">10 万任务 · 单行密集</button>
+        <label class="toggle">
+          <input type="checkbox" id="preview-toggle" checked />
+          运行排期预览（局部 + 连锁）
+        </label>
+        <span class="hint" id="config-hint"></span>
+      </section>
+
+      <div class="stage" id="stage">等待启动…</div>
+
+      <div class="viewport-shell">
+        <div id="gantt-viewport" class="gantt-viewport">
+          <aside id="gantt-left" class="gantt-left" aria-label="任务行左栏（虚拟 DOM）">
+            <div id="gantt-left-header" class="left-header">
+              <span>行（虚拟 DOM）</span>
+              <span>任务数</span>
+            </div>
+            <div id="gantt-left-rows"></div>
+          </aside>
+          <canvas id="gantt-canvas" class="gantt-canvas" aria-label="甘特时间轴画布"></canvas>
+        </div>
+      </div>
+
+      <p id="error" class="error" role="alert"></p>
+
+      <section class="output">
+        <h2>量测报告</h2>
+        <pre id="report" data-passed="false">尚未运行。</pre>
+        <details>
+          <summary>机器可读 JSON（同时挂载于 window.__GANTT_BENCH__.result）</summary>
+          <pre id="result-json">null</pre>
+        </details>
+      </section>
+    </main>
+    <script type="module" src="/src/bench/gantt-main.ts"></script>
+  </body>
+</html>

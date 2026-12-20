@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// 统一发布包类型装配：把八个内部包的 dist/types 树复制为 dist/types/<pkg>/，
+// 统一发布包类型装配：把九个内部包的 dist/types 树复制为 dist/types/<pkg>/，
 // 跨包 '@infinitable/*' 裸说明符改写为相对路径（公共入口 → <pkg>/index.js、深路径 →
 // <pkg>/<module>.js，TS 按 .js→.d.ts 解析），
-// 最后由 src/index.ts / src/sheet.ts / src/pivot.ts 源文本同口径生成根 index.d.ts、
-// sheet.d.ts 与 pivot.d.ts 垫片（入口均为纯 re-export，垫片 = 源文本 + 裸说明符改写，
-// dist 类型面与 src 显式导出面恒一致）。
-// 前置：八内部包与本体 vp build 已完成。
+// 最后由 src/index.ts / src/sheet.ts / src/sheet-io.ts / src/pivot.ts / src/gantt.ts 源文本同口径
+// 生成根 index.d.ts、sheet.d.ts、sheet-io.d.ts、pivot.d.ts 与 gantt.d.ts 垫片（入口均为纯 re-export，
+// 垫片 = 源文本 + 裸说明符改写，dist 类型面与 src 显式导出面恒一致）。
+// 前置：九内部包与本体 vp build 已完成。
 
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -13,7 +13,17 @@ import { fileURLToPath } from 'node:url'
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = path.resolve(pkgRoot, '../..')
-const INTERNAL = ['render', 'grid', 'protocol', 'table', 'formulas', 'plugins', 'sheet', 'pivot']
+const INTERNAL = [
+  'render',
+  'grid',
+  'protocol',
+  'table',
+  'formulas',
+  'plugins',
+  'sheet',
+  'pivot',
+  'gantt',
+]
 const typesDir = path.join(pkgRoot, 'dist', 'types')
 
 function walkDts(dir) {
@@ -46,7 +56,7 @@ for (const name of INTERNAL) {
  */
 function rewriteBareSpecifiers(source, fromFile) {
   return source.replace(
-    /((?:\bfrom|\bimport)\s*\(?\s*)(['"])@infinitable\/(render|grid|protocol|table|plugins|formulas|sheet|pivot)(?:\/(io|src\/[\w./-]+))?\2/g,
+    /((?:\bfrom|\bimport)\s*\(?\s*)(['"])@infinitable\/(render|grid|protocol|table|plugins|formulas|sheet|pivot|gantt)(?:\/(io|src\/[\w./-]+))?\2/g,
     (match, prefix, quote, name, subPath) => {
       const target =
         subPath === 'io'
@@ -67,14 +77,14 @@ for (const file of walkDts(typesDir)) {
   if (rewritten !== source) writeFileSync(file, rewritten)
 }
 
-// 根垫片与 src 同口径：直接取 src/index.ts / src/sheet.ts / src/sheet-io.ts / src/pivot.ts 源文本改写
-// 裸说明符——四个入口都是纯 re-export（无本地声明），作为 .d.ts 合法；如此 dist
+// 根垫片与 src 同口径：直接取 src/index.ts / src/sheet.ts / src/sheet-io.ts / src/pivot.ts /
+// src/gantt.ts 源文本改写裸说明符——五个入口都是纯 re-export（无本地声明），作为 .d.ts 合法；如此 dist
 // 类型面与 src 显式导出面恒一致（外部 TS 用户类型可见面 == 运行时面，不再星号放大）。
-for (const entry of ['index', 'sheet', 'sheet-io', 'pivot']) {
+for (const entry of ['index', 'sheet', 'sheet-io', 'pivot', 'gantt']) {
   const entrySource = readFileSync(path.join(pkgRoot, 'src', `${entry}.ts`), 'utf8')
   const target = path.join(typesDir, `${entry}.d.ts`)
   writeFileSync(target, rewriteBareSpecifiers(entrySource, target))
 }
 console.log(
-  `✓ 类型装配完成：dist/types（${INTERNAL.join(' + ')} + index/sheet/sheet-io/pivot 垫片）`,
+  `✓ 类型装配完成：dist/types（${INTERNAL.join(' + ')} + index/sheet/sheet-io/pivot/gantt 垫片）`,
 )

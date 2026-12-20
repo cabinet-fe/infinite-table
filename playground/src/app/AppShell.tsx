@@ -11,6 +11,7 @@ import { ChartPage } from './views/ChartPage'
 import { DataFormsPage } from './views/DataFormsPage'
 import { DisplayPage } from './views/DisplayPage'
 import { EditingPage } from './views/EditingPage'
+import { GanttPage } from './views/GanttPage'
 import { HomePage } from './views/HomePage'
 import { HyperlinkImagePage } from './views/HyperlinkImagePage'
 import { InfiniteSheetPage } from './views/InfiniteSheetPage'
@@ -41,6 +42,7 @@ const PAGES: Record<PageKey, ComponentType> = {
   pivot: PivotPage,
   report: ReportPage,
   'infinite-sheet': InfiniteSheetPage,
+  gantt: GanttPage,
   smoke: SmokePage,
 }
 

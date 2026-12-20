@@ -6,6 +6,7 @@
 
 - 接入与示例见 [VitePress 开发者文档](./website/index.md)，从[快速开始](./website/guide/getting-started.md)进入。
 - 引擎设计和模块依赖见 [架构总览](./docs/architecture.md)，按入口查找公开符号见 [API 导出清单](./agent-docs/apis/exports.md)。
+- 独立甘特引擎经 `infinitable/gantt` 导出，UTC 排期、工作日历、依赖/冲突预览提交与左 DOM + 右 Canvas 视图见 [甘特引擎](./docs/gantt.md)。
 
 ```bash
 bun run docs:dev      # 本地开发（热更新）
@@ -21,6 +22,7 @@ bun run docs:preview  # 预览构建产物
 - **Excel 式交互**：选区/填充/hover/行列 resize（Excel 口径光标）/键盘导航/触控惯性滚动/编辑器注册表/冻结/合并单元格。
 - **图表格位图路由**：Chart.js 离屏出图经 cell 级 MediaCache LRU blit 上屏，滚动滚回命中直贴无闪。
 - **插件与扩展**：水印和打印通过 `use` 挂载，图表通过 `resolveCellChart` 接入表格。
+- **甘特排期与视图**：独立 `infinitable/gantt` 子路径提供 UTC 工作日历排期、FS 依赖间隔、资源冲突预览/提交，以及左栏 DOM + 右侧 Canvas 共用帧快照的 `GanttGrid`；不并入主入口，也不复用表格的 `EngineAssembly` 与打印协议。
 
 ## 性能对比：infinitable vs @visactor/vtable（历史实测采样）
 
@@ -83,7 +85,7 @@ bun run test             # 全仓测试 + 量化基准回归（headless）：TTF
 node playground/scripts/smoke.mjs  # 在仓库根目录执行浏览器冒烟自检，依赖全局 playwright-cli
 ```
 
-playground 本地开发：`cd playground && bun run dev`（示例总览 + 架构分层与场景走读 + 量化基准 bench.html + 冒烟自检）。
+playground 本地开发：`cd playground && bun run dev`（示例总览 + 架构分层与场景走读 + 甘特计划 `#/gantt` + 量化基准 `bench.html` / 甘特量测 `gantt-bench.html?scenario=flat-100k&autorun=1` 与冒烟自检）。甘特量测页可切换 `scenario=flat-1m`、`dense-100k`，计时口径与适用范围见 [docs/gantt.md](./docs/gantt.md)，仅报告当前机器当次采样。
 
 ## 快速开始
 
@@ -113,7 +115,7 @@ const table = new ListTable({
 
 ## 仓库结构
 
-- `packages/` 中的 `render`、`grid`、`protocol`、`table`、`formulas`、`plugins` 提供主入口能力。`sheet` 和 `pivot` 提供领域引擎。统一发布包 [infinitable](./packages/infinitable/README.md) 另有 `infinitable/sheet`、`infinitable/sheet/io` 和 `infinitable/pivot` 三个子路径。
+- `packages/` 中的 `render`、`grid`、`protocol`、`table`、`formulas`、`plugins` 提供主入口能力。`sheet`、`pivot` 和独立的 `gantt` 提供领域引擎；统一发布包 [infinitable](./packages/infinitable/README.md) 另有 `infinitable/sheet`、`infinitable/sheet/io`、`infinitable/pivot` 和 `infinitable/gantt` 四个子路径。
 - `apps/` 包含打印表单设计器 [print-form-designer](./apps/print-form-designer/) 和多维数据台 [smart-table](./apps/smart-table/DESIGN.md)。进入应用目录执行 `bun run dev` 可启动前端和后端。
 - `playground/` 提供示例、架构走读和性能基准，`website/` 提供开发者文档站。
 

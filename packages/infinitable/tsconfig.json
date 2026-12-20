@@ -17,6 +17,7 @@
     { "path": "../formulas" },
     { "path": "../plugins" },
     { "path": "../pivot" },
+    { "path": "../gantt" },
     { "path": "../sheet" }
   ]
 }

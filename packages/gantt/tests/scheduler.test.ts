@@ -7,6 +7,7 @@ import {
   type RangeCalendar,
   type WeeklyCalendar,
 } from '../src/index'
+import { getGanttSchedulerData } from '../src/scheduler'
 
 const MINUTE = 60 * 1000
 const HOUR = 60 * MINUTE
@@ -1019,6 +1020,71 @@ describe('边界与输入校验', () => {
     )
     expect(scheduler.getTask('A')!.start).toBe(utc(5, 9))
     expect(scheduler.getTask('A')!.end).toBe(utc(5, 10))
+  })
+})
+
+describe('内部只读数据共享', () => {
+  it('共享稳定任务、下标与稀疏后继，提交原位更新且输入隔离', () => {
+    const bPredecessors = ['A', 'A']
+    const bResources = ['r', 'r']
+    const tasks: GanttTask[] = [
+      { id: 'A', label: 'A', start: utc(5, 9), end: utc(5, 10) },
+      {
+        id: 'B',
+        label: 'B',
+        start: utc(5, 10),
+        end: utc(5, 11),
+        predecessors: bPredecessors,
+        resourceIds: bResources,
+      },
+      { id: 'C', label: 'C', start: utc(5, 11), end: utc(5, 12) },
+    ]
+    const scheduler = new GanttScheduler({ tasks, precision: 'minute' })
+    const data = getGanttSchedulerData(scheduler)
+    const { tasks: stored, taskIndex, successors } = data
+    expect(data.flatProject).toBe(true)
+    expect(stored).toHaveLength(3)
+    expect(stored[0]).not.toBe(tasks[0])
+    expect(taskIndex.get('A')).toBe(0)
+    expect(taskIndex.get('B')).toBe(1)
+    expect(taskIndex.get('C')).toBe(2)
+    expect(successors.get('A')).toEqual(['B'])
+    expect(successors.has('B')).toBe(false)
+    expect(successors.has('C')).toBe(false)
+    expect(stored[1]!.predecessors).toEqual(['A'])
+    expect(stored[1]!.resourceIds).toEqual(['r'])
+
+    bPredecessors.push('C')
+    bResources.push('other')
+    expect(stored[1]!.predecessors).toEqual(['A'])
+    expect(stored[1]!.resourceIds).toEqual(['r'])
+
+    const preview = scheduler.preview({ taskId: 'C', end: utc(5, 12, 30) })
+    expect(preview.canCommit).toBe(true)
+    scheduler.commit(preview)
+    const next = getGanttSchedulerData(scheduler)
+    expect(next.tasks).toBe(stored)
+    expect(next.taskIndex).toBe(taskIndex)
+    expect(next.successors).toBe(successors)
+    expect(stored[2]!.end).toBe(utc(5, 12, 30))
+  })
+
+  it('项目标识满足 (projectId ?? id) === id 才判定可复用扁平视图', () => {
+    const base = { label: 'T', start: utc(5, 9), end: utc(5, 10) }
+    const flat = [
+      { ...base, id: 'A' },
+      { ...base, id: 'B', projectId: 'B' },
+    ]
+    const grouped = [
+      { ...base, id: 'A', projectId: 'A' },
+      { ...base, id: 'B', projectId: 'group' },
+    ]
+    expect(getGanttSchedulerData(new GanttScheduler({ tasks: flat })).flatProject).toBe(true)
+    expect(getGanttSchedulerData(new GanttScheduler({ tasks: grouped })).flatProject).toBe(false)
+  })
+
+  it('非排期器实例不能读取内部数据', () => {
+    expect(() => getGanttSchedulerData({} as GanttScheduler)).toThrowError(/GanttScheduler/)
   })
 })
 

@@ -41,6 +41,10 @@
     "./pivot": {
       "types": "./dist/types/pivot.d.ts",
       "import": "./dist/pivot.js"
+    },
+    "./gantt": {
+      "types": "./dist/types/gantt.d.ts",
+      "import": "./dist/gantt.js"
     }
   },
   "scripts": {
@@ -48,6 +52,7 @@
   },
   "devDependencies": {
     "@infinitable/formulas": "workspace:*",
+    "@infinitable/gantt": "workspace:*",
     "@infinitable/grid": "workspace:*",
     "@infinitable/pivot": "workspace:*",
     "@infinitable/plugins": "workspace:*",

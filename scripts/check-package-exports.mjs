@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // 空项目消费冒烟：以外部消费者姿态（无 dev 条件 → import → dist）验证各包可消费。
-// 校验产物文件齐备 + 无头动态 import dist 产物跑一帧（含 infinitable ./sheet 与
-// ./pivot 子路径）+ 主入口与 ./sheet、./pivot 的跨入口 instanceof 契约（共享
-// engine chunk，单副本引擎实现）。
+// 校验产物文件齐备 + 无头动态 import dist 产物跑一帧（含 infinitable ./sheet、
+// ./pivot 与 ./gantt 子路径）+ 主入口与 ./sheet、./pivot 的跨入口 instanceof 契约
+// （共享 engine chunk，单副本引擎实现）。
 // 用法：node scripts/check-package-exports.mjs（先 bun run build）
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
@@ -26,6 +26,7 @@ const PACKAGES = [
   { name: '@infinitable/plugins', dir: 'packages/plugins', bundle: 'dist/plugins.js' },
   { name: '@infinitable/sheet', dir: 'packages/sheet', bundle: 'dist/sheet.js' },
   { name: '@infinitable/pivot', dir: 'packages/pivot', bundle: 'dist/pivot.js' },
+  { name: '@infinitable/gantt', dir: 'packages/gantt', bundle: 'dist/gantt.js' },
   { name: 'infinitable', dir: 'packages/infinitable', bundle: 'dist/infinitable.js' },
 ]
 
@@ -234,7 +235,24 @@ if (decimalSum !== 0.3 || decimalAvg !== 0.15 || decimalAvgText !== '0.15') {
 }
 decimalPivot.destroy()
 
-// 8) 跨入口 instanceof 契约：主入口与 ./sheet、./pivot 产物必须共享同一份引擎实现
+// 8) ./gantt 子路径：独立产物可导入领域引擎公共面，且自包含无内部裸包引用
+//    （该引擎不依赖 ListTable，不要求共享表格 engine chunk）
+const ganttDts = new URL('../packages/infinitable/dist/types/gantt.d.ts', import.meta.url)
+if (!existsSync(ganttDts)) fail('infinitable 缺 ./gantt 子路径类型垫片 dist/types/gantt.d.ts')
+const ganttModule = await import(new URL('../packages/infinitable/dist/gantt.js', import.meta.url))
+for (const key of ['GanttGrid', 'GanttScheduler', 'GanttRowLayout', 'TimeAxis']) {
+  if (ganttModule[key] === undefined) fail(`infinitable/gantt dist 缺 ${key}`)
+}
+const ganttJs = readFileSync(
+  new URL('../packages/infinitable/dist/gantt.js', import.meta.url),
+  'utf8',
+)
+if (/@infinitable\//.test(ganttJs))
+  fail('infinitable/gantt dist JS 残留 @infinitable/* 裸导入（未整体打包）')
+if (!failed)
+  ok('infinitable/gantt 子路径可导入 GanttGrid/GanttScheduler/GanttRowLayout/TimeAxis 且无裸包引用')
+
+// 9) 跨入口 instanceof 契约：主入口与 ./sheet、./pivot 产物必须共享同一份引擎实现
 //    （构建层由 packages/infinitable/vite.config.ts 的 'engine' 共享 chunk 钉死）。
 //    结构面断言各 entry 消费同一 engine chunk；运行面经 sheet 侧构造的 SheetGrid、
 //    pivot 侧构造的 PivotGrid 引擎实例对主入口导出的 ListTable / MergeCellMap /

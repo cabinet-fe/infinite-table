@@ -82,6 +82,49 @@ interface RowRange {
 
 const EMPTY_INT32 = new Int32Array(0)
 
+/**
+ * @internal 自动派生扁平行数据源：复用任务数组与 id 索引，只为可见窗口生成行对象。
+ * 不通过 src/index.ts 导出。
+ */
+export interface GanttRowLayoutFlatSource {
+  readonly count: number
+  readonly idIndex: ReadonlyMap<string, number>
+  idAt(index: number): string
+  rowAt(index: number): GanttRow
+}
+
+const flatSources = new WeakMap<readonly GanttRow[], GanttRowLayoutFlatSource>()
+
+/** @internal 创建复用外部稳定行数组/索引的扁平行布局 */
+export function createFlatGanttRowLayout(
+  source: GanttRowLayoutFlatSource,
+  options: GanttRowLayoutOptions,
+): GanttRowLayout {
+  const token: GanttRow[] = []
+  flatSources.set(token, source)
+  return new GanttRowLayout(token, options)
+}
+
+interface GanttRowLayoutInternals {
+  batchHeightUpdatesDeferred(update: () => void): void
+  settleDeferredScroll(): void
+}
+
+const layoutInternals = new WeakMap<GanttRowLayout, GanttRowLayoutInternals>()
+
+/** @internal 暂缓滚动上限 clamp 的批量改高，供甘特网格跨左右两侧测量使用 */
+export function batchGanttRowLayoutHeightUpdatesDeferred(
+  layout: GanttRowLayout,
+  update: () => void,
+): void {
+  layoutInternals.get(layout)!.batchHeightUpdatesDeferred(update)
+}
+
+/** @internal 用最终行高重算并收敛延迟的滚动目标，不再对外暴露 clamp 开关 */
+export function settleGanttRowLayoutDeferredScroll(layout: GanttRowLayout): void {
+  layoutInternals.get(layout)!.settleDeferredScroll()
+}
+
 function requireFinite(value: number, name: string): number {
   if (!Number.isFinite(value)) {
     throw new RangeError(`${name} 必须为有限数字`)
@@ -113,6 +156,7 @@ function normalizeHeightInput(pixels: number | null | undefined): number | null 
 
 export class GanttRowLayout {
   private readonly rows: readonly GanttRow[]
+  private readonly flatSource: GanttRowLayoutFlatSource | null
   private readonly flat: boolean
   private readonly rowHeightValue: number
   private readonly minRowHeightValue: number
@@ -120,6 +164,13 @@ export class GanttRowLayout {
   private viewportHeightValue: number
   private headerHeightValue: number
   private scrollTopValue: number
+  private heightBatchDepth = 0
+  private heightBatchDeferClamp = false
+  private heightAnchorSource = -1
+  private heightAnchorOffset = 0
+  private deferredScrollTop: number | null = null
+  private deferredAnchorSource = -1
+  private deferredAnchorOffset = 0
   private visibleCountValue: number
   private totalHeightValue = 0
   private readonly heights: Float64Array
@@ -131,13 +182,14 @@ export class GanttRowLayout {
   private readonly lastChild: Int32Array
   private readonly prevSibling: Int32Array
   private readonly roots: number[]
-  private readonly idIndex: Map<string, number>
+  private readonly idIndex: ReadonlyMap<string, number>
   private readonly visibleSource: Int32Array
   private readonly visibleDepth: Uint32Array
   private readonly positionBySource: Int32Array
 
   constructor(rows: readonly GanttRow[], options: GanttRowLayoutOptions) {
     this.rows = rows
+    this.flatSource = flatSources.get(rows) ?? null
     this.viewportHeightValue = requireNonNegative(options.viewportHeight, 'viewportHeight')
     this.headerHeightValue = requireNonNegative(options.headerHeight ?? 0, 'headerHeight')
     this.rowHeightValue = requirePositive(options.rowHeight ?? 32, 'rowHeight')
@@ -145,22 +197,32 @@ export class GanttRowLayout {
     const overscan = requireNonNegative(options.overscan ?? 2, 'overscan')
     this.overscanValue = Math.floor(overscan)
 
-    const count = rows.length
+    const flatSource = this.flatSource
+    const count = flatSource ? flatSource.count : rows.length
     this.heights = new Float64Array(count)
     this.fenwick = new Float64Array(count + 1)
 
-    const idIndex = new Map<string, number>()
-    let flat = true
-    for (let i = 0; i < count; i++) {
-      const row = rows[i]!
-      const { id, parentId } = row
-      if (idIndex.has(id)) {
-        throw new Error(`GanttRowLayout: 行 id 重复：${id}`)
+    let idIndex: ReadonlyMap<string, number>
+    let flat: boolean
+    if (flatSource) {
+      idIndex = flatSource.idIndex
+      flat = true
+    } else {
+      const sourceIndex = new Map<string, number>()
+      let flatRows = true
+      for (let i = 0; i < count; i++) {
+        const row = rows[i]!
+        const { id, parentId } = row
+        if (sourceIndex.has(id)) {
+          throw new Error(`GanttRowLayout: 行 id 重复：${id}`)
+        }
+        sourceIndex.set(id, i)
+        if (flatRows && parentId !== undefined && parentId !== null && parentId !== '') {
+          flatRows = false
+        }
       }
-      idIndex.set(id, i)
-      if (flat && parentId !== undefined && parentId !== null && parentId !== '') {
-        flat = false
-      }
+      idIndex = sourceIndex
+      flat = flatRows
     }
     this.flat = flat
     this.idIndex = idIndex
@@ -221,6 +283,10 @@ export class GanttRowLayout {
 
     const initialScrollTop = requireFinite(options.scrollTop ?? 0, 'scrollTop')
     this.scrollTopValue = this.clampScroll(initialScrollTop)
+    layoutInternals.set(this, {
+      batchHeightUpdatesDeferred: (update) => this.applyHeightBatch(update, true),
+      settleDeferredScroll: () => this.settleDeferredScroll(),
+    })
   }
 
   /** 当前未折叠的可见行数 */
@@ -230,7 +296,7 @@ export class GanttRowLayout {
 
   /** 原始输入行数 */
   get sourceRowCount(): number {
-    return this.rows.length
+    return this.flatSource ? this.flatSource.count : this.rows.length
   }
 
   get scrollTop(): number {
@@ -272,11 +338,38 @@ export class GanttRowLayout {
   }
 
   setScrollTop(scrollTop: number): void {
+    this.clearDeferredScroll()
     this.scrollTopValue = this.clampScroll(requireFinite(scrollTop, 'scrollTop'))
   }
 
   scrollBy(delta: number): void {
+    this.clearDeferredScroll()
     this.scrollTopValue = this.clampScroll(this.scrollTopValue + requireFinite(delta, 'delta'))
+  }
+
+  /**
+   * 批量应用行高变更：批次开始时记录首可见行与行内偏移，
+   * 批次结束统一恢复锚点并 clamp，避免逐行 clamp 因中间总高变化丢失滚动位置。
+   */
+  batchHeightUpdates(update: () => void): void {
+    this.applyHeightBatch(update, false)
+  }
+
+  private applyHeightBatch(update: () => void, deferClamp: boolean): void {
+    if (this.heightBatchDepth === 0) {
+      this.captureHeightAnchor()
+      this.heightBatchDeferClamp = deferClamp
+    }
+    this.heightBatchDepth++
+    try {
+      update()
+    } finally {
+      this.heightBatchDepth--
+      if (this.heightBatchDepth === 0) {
+        this.restoreHeightAnchor()
+        this.heightBatchDeferClamp = false
+      }
+    }
   }
 
   /**
@@ -287,7 +380,7 @@ export class GanttRowLayout {
     const value = normalizeHeightInput(pixels)
     const source = this.sourceIndexOf(id)
     if (source < 0) return false
-    this.applyHeight(source, this.leftHeights, value)
+    this.batchHeightUpdates(() => this.applyHeight(source, this.leftHeights, value))
     return true
   }
 
@@ -296,7 +389,7 @@ export class GanttRowLayout {
     const value = normalizeHeightInput(pixels)
     const source = this.sourceIndexOf(id)
     if (source < 0) return false
-    this.applyHeight(source, this.rightHeights, value)
+    this.batchHeightUpdates(() => this.applyHeight(source, this.rightHeights, value))
     return true
   }
 
@@ -374,7 +467,7 @@ export class GanttRowLayout {
     const source = this.sourceAt(index)
     return {
       index,
-      id: this.rows[source]!.id,
+      id: this.rowIdAt(source),
       top,
       y: this.headerHeightValue + top - this.scrollTopValue,
       height,
@@ -414,7 +507,7 @@ export class GanttRowLayout {
     for (let index = range.start; index < range.end; index++) {
       const height = this.heights[index]!
       const source = this.sourceAt(index)
-      const row = this.rows[source]!
+      const row = this.rowAtSource(source)
       const expandable = !this.flat && this.firstChild[source] !== -1
       items.push({
         index,
@@ -486,6 +579,14 @@ export class GanttRowLayout {
     return this.flat ? position : this.visibleSource[position]!
   }
 
+  private rowIdAt(source: number): string {
+    return this.flatSource ? this.flatSource.idAt(source) : this.rows[source]!.id
+  }
+
+  private rowAtSource(source: number): GanttRow {
+    return this.flatSource ? this.flatSource.rowAt(source) : this.rows[source]!
+  }
+
   private resolveHeight(source: number): number {
     const base = this.rowHeightValue
     const left = this.leftHeights.get(source) ?? base
@@ -510,21 +611,87 @@ export class GanttRowLayout {
     if (newHeight === oldHeight) return
     const delta = newHeight - oldHeight
 
-    // 上方行高变化时保持当前首可见行的视口偏移
-    const anchorPosition =
-      this.scrollTopValue > 0 && this.bodyHeight > 0
-        ? this.findIndexAtOffset(this.scrollTopValue)
-        : 0
-
     this.heights[position] = newHeight
     this.addFenwick(position, delta)
     this.totalHeightValue += delta
+  }
 
-    const adjusted =
-      anchorPosition >= 0 && position < anchorPosition
-        ? this.scrollTopValue + delta
-        : this.scrollTopValue
-    this.scrollTopValue = this.clampScroll(adjusted)
+  private captureHeightAnchor(): void {
+    this.heightAnchorSource = -1
+    this.heightAnchorOffset = 0
+    if (this.deferredScrollTop !== null) {
+      this.heightAnchorSource = this.deferredAnchorSource
+      this.heightAnchorOffset = this.deferredAnchorOffset
+      return
+    }
+    if (this.visibleCountValue === 0 || this.bodyHeight <= 0) return
+    const anchorPosition = this.scrollTopValue > 0 ? this.findIndexAtOffset(this.scrollTopValue) : 0
+    if (anchorPosition < 0) return
+    this.heightAnchorSource = this.sourceAt(anchorPosition)
+    this.heightAnchorOffset = this.scrollTopValue - this.prefixSum(anchorPosition)
+  }
+
+  private restoreHeightAnchor(): void {
+    const source = this.heightAnchorSource
+    const offset = this.heightAnchorOffset
+    this.heightAnchorSource = -1
+    this.heightAnchorOffset = 0
+    let nextScrollTop = this.scrollTopValue
+    if (source >= 0) {
+      const position = this.positionOfSource(source)
+      if (position >= 0 && position < this.visibleCountValue) {
+        nextScrollTop = this.prefixSum(position) + offset
+      }
+    }
+    if (this.heightBatchDeferClamp) {
+      const target = Math.max(0, nextScrollTop)
+      const position = source >= 0 ? this.positionOfSource(source) : -1
+      const anchorHeight =
+        position >= 0 && position < this.visibleCountValue ? this.heights[position]! : 0
+      if (
+        position >= 0 &&
+        position < this.visibleCountValue &&
+        (target > this.maxScrollTop || offset >= anchorHeight)
+      ) {
+        const anchorTop = this.prefixSum(position)
+        this.scrollTopValue = this.clampScroll(
+          Math.min(target, anchorTop + Math.max(0, anchorHeight - 1)),
+        )
+        this.deferredScrollTop = target
+        this.deferredAnchorSource = source
+        this.deferredAnchorOffset = offset
+      } else {
+        this.scrollTopValue = this.clampScroll(target)
+        this.clearDeferredScroll()
+      }
+      return
+    }
+    this.scrollTopValue = this.clampScroll(nextScrollTop)
+  }
+
+  private settleDeferredScroll(): void {
+    const stored = this.deferredScrollTop
+    const source = this.deferredAnchorSource
+    const offset = this.deferredAnchorOffset
+    this.clearDeferredScroll()
+    if (stored === null) {
+      this.scrollTopValue = this.clampScroll(this.scrollTopValue)
+      return
+    }
+    let target = stored
+    if (source >= 0) {
+      const position = this.positionOfSource(source)
+      if (position >= 0 && position < this.visibleCountValue) {
+        target = this.prefixSum(position) + offset
+      }
+    }
+    this.scrollTopValue = this.clampScroll(target)
+  }
+
+  private clearDeferredScroll(): void {
+    this.deferredScrollTop = null
+    this.deferredAnchorSource = -1
+    this.deferredAnchorOffset = 0
   }
 
   private assertTreeAcyclic(): void {
@@ -539,7 +706,7 @@ export class GanttRowLayout {
         child = this.prevSibling[child]!
       }
     }
-    if (visited !== this.rows.length) {
+    if (visited !== this.sourceRowCount) {
       throw new Error('GanttRowLayout: 行结构存在循环引用')
     }
   }
@@ -589,10 +756,14 @@ export class GanttRowLayout {
     if (this.flat) {
       const base = Math.max(this.rowHeightValue, this.minRowHeightValue)
       this.heights.fill(base, 0, count)
-    } else {
-      for (let position = 0; position < count; position++) {
-        this.heights[position] = this.resolveHeight(this.visibleSource[position]!)
-      }
+      const fenwick = this.fenwick
+      fenwick[0] = 0
+      for (let i = 1; i <= count; i++) fenwick[i] = (i & -i) * base
+      this.totalHeightValue = count * base
+      return
+    }
+    for (let position = 0; position < count; position++) {
+      this.heights[position] = this.resolveHeight(this.visibleSource[position]!)
     }
     this.buildFenwick(count)
   }

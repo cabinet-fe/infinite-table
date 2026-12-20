@@ -5,6 +5,7 @@ import type { LucideIcon } from 'lucide-react'
 import {
   ArrowUpDown,
   ChartColumn,
+  ChartGantt,
   Database,
   Droplets,
   Grid3x3,
@@ -41,6 +42,7 @@ export type RouteKey =
   | 'print'
   | 'editing'
   | 'pivot'
+  | 'gantt'
   | 'report'
   | 'bench'
   | 'smoke'
@@ -188,6 +190,13 @@ export const NAV_GROUPS: readonly NavGroup[] = [
         label: '无限表格',
         icon: Grid3x3,
         desc: '不指定行列数 · 滚动触界自动扩容 · 预留轨道滚动条',
+      },
+      {
+        key: 'gantt',
+        label: '甘特计划',
+        icon: ChartGantt,
+        badge: '拖拽改期',
+        desc: '项目/人员设备视图 · 依赖联动 · 拖动改期与冲突反馈',
       },
     ],
   },
