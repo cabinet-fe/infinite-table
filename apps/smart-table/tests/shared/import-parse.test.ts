@@ -48,9 +48,74 @@ describe('parseImportFile：xlsx 二进制（魔数 PK）解析', () => {
     expect(preview.rows[0]).toEqual(['L-001', '杭州云脉科技', '120000', '2025-03-01', '张三'])
     expect(preview.truncated).toBe(false)
   })
+
+  test('纯样式空格不扩大预览范围，数据之间的空行保留', async () => {
+    const bytes = await writeXlsx({
+      sheets: [
+        {
+          name: '工时',
+          rows: [['班次', '工时'], [], ['早班', 0.25]],
+          cells: new Map([
+            ['2,1', { style: { numFmt: 'h:mm' } }],
+            ['32,51', { style: { numFmt: '0.00' } }],
+          ]),
+        },
+      ],
+    })
+    const preview = await parseImportFile(new File([new Uint8Array(bytes)], '工时.xlsx'))
+    expect(preview.truncated).toBe(false)
+    expect(preview.totalRows).toBe(2)
+    expect(preview.rows).toEqual([
+      ['', ''],
+      ['早班', '0.25'],
+    ])
+  })
+
+  test.each(['1900', '1904'] as const)(
+    '%s 日期系统下保留纯时间和时长的序列数，日期和日期时间取年月日',
+    async (dateSystem) => {
+      const time = { style: { numFmt: 'h"时"mm"分"ss"秒"' } }
+      const duration = { style: { numFmt: '[h]:mm:ss' } }
+      const bytes = await writeXlsx({
+        dateSystem,
+        sheets: [
+          {
+            name: '考勤',
+            rows: [
+              ['打卡时间', '累计时长', '日期', '登记时间'],
+              [0.25, 1.25, 45000, 45000.5],
+              [0.123456789, 0],
+            ],
+            cells: new Map([
+              ['1,0', time],
+              ['2,0', time],
+              ['1,1', duration],
+              ['2,1', duration],
+              ['1,2', { style: { numFmt: 'yyyy-mm-dd' } }],
+              ['1,3', { style: { numFmt: 'yyyy-mm-dd hh:mm:ss' } }],
+            ]),
+          },
+        ],
+      })
+      const preview = await parseImportFile(new File([new Uint8Array(bytes)], '考勤.xlsx'))
+      const day = dateSystem === '1900' ? '2023-03-15' : '2027-03-16'
+      expect(preview.rows).toEqual([
+        ['0.25', '1.25', day, day],
+        ['0.123456789', '0', '', ''],
+      ])
+      expect(preview.columns.map((c) => c.type)).toEqual(['number', 'number', 'date', 'date'])
+    },
+  )
 })
 
 describe('parseImportFile：CSV 文本解析', () => {
+  test('识别 Excel 导出的 UTF-16LE BOM，保留中文与编号前导零', async () => {
+    const bytes = Buffer.from('\uFEFF编号\t姓名\r\n007\t李四', 'utf16le')
+    const preview = await parseImportFile(new File([bytes], '人员.csv'))
+    expect(preview.columns.map((col) => col.label)).toEqual(['编号', '姓名'])
+    expect(preview.rows).toEqual([['007', '李四']])
+  })
+
   test('重复表头 key 追加序号去重；空表头退化为 col_N；日期列推断', async () => {
     const preview = await parseImportFile(
       csvFile(['name,amount,,name', 'a,1,2025-01-01,x', 'b,2,2025-01-02,y'].join('\n')),

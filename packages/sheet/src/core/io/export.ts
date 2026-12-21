@@ -24,8 +24,7 @@ import type { Workbook } from '../workbook'
  * 映射约定：
  * - 单元格：v/t → hucre 值（数字/字符串/布尔直写，错误 t='e' 写 error 类型格）；
  *   f → formula（不带 '='，与 hucre 约定一致），v（计算缓存）→ formulaResult
- * - 日期 t='d'：模型存 1900 系统序列数，导出为数字 + 日期 numFmt（hucre 读回判为 Date，
- *   导入端再转回序列数——round-trip 保真）
+ * - 日期 t='d'：按 1900 系统序列数写入数字 + 日期 numFmt
  * - 合并：模型 CellRange（闭区间 start/end）→ hucre MergeRange（startRow/startCol/endRow/endCol）；
  *   覆盖格按 getEffectiveStyle 物化纯样式格（值仍空），保证合并区外边框在 xlsx 端完整渲染
  * - 样式：模型 { fill, border, font, align, numFmt } → hucre CellStyle（fill=solid pattern +
@@ -51,19 +50,6 @@ function pxToPt(px: number): number {
 /** VTable / 模型像素列宽 → Excel 字符宽度（与报表 export-xlsx 对称） */
 export function pxToExcelColWidth(px: number): number {
   return Math.max(1, Math.round((px - 5) / 7))
-}
-
-/** 从列宽条目（模型列索引 → 像素宽）构建 hucre ColumnDef（按条目最大列铺数组，px → 字符宽） */
-export function buildColumnDefs(
-  colWidths: ReadonlyArray<readonly [number, number]>,
-): HucreColumnDef[] {
-  if (colWidths.length === 0) return []
-  const maxCol = Math.max(...colWidths.map(([col]) => col))
-  const columns: HucreColumnDef[] = Array.from({ length: maxCol + 1 }, () => ({}))
-  for (const [col, width] of colWidths) {
-    columns[col] = { width: pxToExcelColWidth(width) }
-  }
-  return columns
 }
 
 /**
@@ -167,7 +153,7 @@ export function imageToHucre(image: SheetImage): HucreSheetImage {
   return hucre
 }
 
-/** 单元格数据 → hucre 写侧 Cell 覆盖项（rows 网格已承载普通值） */
+/** 单元格的值、类型、公式及有效样式一并交给 hucre 写入。 */
 function cellToHucreCell(
   sheet: Sheet,
   addr: { row: number; col: number },
@@ -182,15 +168,16 @@ function cellToHucreCell(
     : { alignment: { vertical: 'center' } }
   if (data.f != null && data.f !== '') {
     cell.formula = data.f
-    if (data.v != null) cell.formulaResult = data.v as HucreCellValue
-  } else if (data.t === 'e') {
-    cell.value = data.v as string
-    cell.type = 'error'
-  } else if (data.t === 'd') {
-    // 模型日期序列（1900 系统）→ 数字 + 日期 numFmt（hucre 读回判为 Date，导入端转回）
-    cell.value = data.v as number
-    cell.type = 'number'
-    cell.style = { ...cell.style, numFmt: numFmtToXlsx({ type: 'date' }) }
+    if (data.v != null) cell.formulaResult = data.v
+    if (data.t === 'e') cell.formulaResultType = 'error'
+  } else {
+    cell.value = data.v ?? null
+    if (data.t === 'e') cell.type = 'error'
+    else if (typeof data.v === 'string') cell.type = 'string'
+    else if (data.t === 'd') {
+      cell.type = 'number'
+      cell.style.numFmt = numFmtToXlsx({ type: 'date' })
+    }
   }
   return cell
 }
@@ -198,7 +185,7 @@ function cellToHucreCell(
 /**
  * 合并区覆盖格样式物化：覆盖格不占存储位，样式只存在锚点上；而 xlsx 端渲染合并区
  * 边框取区域周边格的外侧边，仅锚点带边框时多行/列合并的外边框不完整。导出时对覆盖格
- * 按 getEffectiveStyle（覆盖格解析到锚点，列 → 行 → 格叠加）补写纯样式格（rows 不落值，
+ * 按 getEffectiveStyle（覆盖格解析到锚点，列 → 行 → 格叠加）补写纯样式格（无值，
  * hucre 对无值样式格输出 `<c s="…"/>`；覆盖格无文字，不掺 UI 垂直居中缺省）。
  * 已有 cells 条目不覆盖（显式格优先）。
  */
@@ -218,52 +205,17 @@ function materializeMergeCoverStyles(
   }
 }
 
-/**
- * 单 Sheet → hucre WriteSheet（exportWorkbookXlsx / exportSheetXlsx 共用）。
- * 行范围 = 数据行 ∪ rowDefs 行 ∪ 列宽列；稠密数组（hucre 写侧只遍历 rows 范围内的行，
- * rowDefs 覆盖的无数据行必须出现在 rows 中，否则行高丢失）。
- */
+/** hucre 按 cells 坐标写入单元格，rowDefs 可独立表示末尾的空行。 */
 function sheetToHucreWriteSheet(sheet: Sheet, name: string): HucreWriteSheet {
-  let maxRow = -1
-  let maxCol = -1
-  for (const [addr] of sheet.store.entries()) {
-    if (addr.row > maxRow) maxRow = addr.row
-    if (addr.col > maxCol) maxCol = addr.col
-  }
-  for (const [row] of sheet.getRowHeights()) {
-    if (row > maxRow) maxRow = row
-  }
-  for (const [col] of sheet.getColWidths()) {
-    if (col > maxCol) maxCol = col
-  }
-  const rows: HucreCellValue[][] = maxRow < 0 ? [] : Array.from({ length: maxRow + 1 }, () => [])
   const cells = new Map<string, Partial<HucreCell>>()
   for (const [addr, data] of sheet.store.entries()) {
-    const row = rows[addr.row]!
-    const key = `${addr.row},${addr.col}`
-    // 内容格恒有覆盖项（至少 UI 缺省垂直居中）
-    cells.set(key, cellToHucreCell(sheet, addr, data))
-    if (data.f != null && data.f !== '') {
-      // 公式格：计算值进 rows，公式/样式进 cells
-      row[addr.col] = (data.v as HucreCellValue) ?? null
-      continue
-    }
-    if (data.t === 'd' || data.t === 'e') {
-      // 日期 / 错误格：值由 cells 覆盖（rows 置 null，避免双写歧义）
-      row[addr.col] = null
-      continue
-    }
-    row[addr.col] = (data.v as HucreCellValue) ?? null
+    cells.set(`${addr.row},${addr.col}`, cellToHucreCell(sheet, addr, data))
   }
 
   const merges = sheet.merges.getMerges()
   materializeMergeCoverStyles(sheet, merges, cells)
-
-  const sheetOut: HucreWriteSheet = Object.assign(
-    { name, rows },
-    cells.size > 0 ? { cells } : {},
-    merges.length > 0 ? { merges: merges.map((range) => rangeToHucre(range)) } : {},
-  )
+  const sheetOut: HucreWriteSheet = { name, cells }
+  if (merges.length > 0) sheetOut.merges = merges.map(rangeToHucre)
   const frozen = sheet.frozen
   if (frozen.rows > 0 || frozen.cols > 0) {
     sheetOut.freezePane = { rows: frozen.rows, columns: frozen.cols }
@@ -278,8 +230,15 @@ function sheetToHucreWriteSheet(sheet: Sheet, name: string): HucreWriteSheet {
   if (sheet.defaultColWidth != null) {
     sheetOut.defaultColWidth = pxToExcelColWidth(sheet.defaultColWidth)
   }
-  if (sheet.getColWidths().size > 0) {
-    sheetOut.columns = buildColumnDefs([...sheet.getColWidths()])
+  const widths = sheet.getColWidths()
+  if (widths.size > 0) {
+    // 留空列共用空定义，连续同宽列交给 hucre 合并成区间。
+    const empty: HucreColumnDef = {}
+    const length = Math.max(...widths.keys()) + 1
+    sheetOut.columns = Array.from({ length }, (_, col) => {
+      const width = widths.get(col)
+      return width === undefined ? empty : { width: pxToExcelColWidth(width) }
+    })
   }
   const images = sheet.getImages()
   if (images.length > 0) sheetOut.images = images.map(imageToHucre)

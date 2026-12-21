@@ -19,7 +19,6 @@ import { Sheet } from '../../../src/core/sheet'
 import { Workbook } from '../../../src/core/workbook'
 import { exportWorkbookXlsx } from '../../../src/core/io/export'
 import {
-  dateToSerial1900,
   hucreStyleToModel,
   importCsv,
   importXlsx,
@@ -102,7 +101,7 @@ function hucreWorkbook(): HucreWorkbook {
   }
 }
 
-describe('hucreStyleToModel / dateToSerial1900', () => {
+describe('hucreStyleToModel', () => {
   it('fill（solid fgColor / 渐变首色）与 border（线型收敛、theme 色解析、缺省黑）', () => {
     expect(
       hucreStyleToModel({
@@ -236,13 +235,6 @@ describe('hucreStyleToModel / dateToSerial1900', () => {
     ).toBeUndefined()
   })
 
-  it('dateToSerial1900：Date（UTC）→ 1900 系统序列数（含伪闰日修正）', () => {
-    expect(dateToSerial1900(new Date('1900-01-01T00:00:00Z'))).toBe(1)
-    expect(dateToSerial1900(new Date('1900-02-28T00:00:00Z'))).toBe(59)
-    expect(dateToSerial1900(new Date('1900-03-01T00:00:00Z'))).toBe(61)
-    expect(dateToSerial1900(new Date('2021-01-01T00:00:00Z'))).toBe(44197)
-  })
-
   it('numFmt 识别：常见日期 / 千分位 / 大写 / 小数位数 → 模型四类；四类之外忽略', () => {
     // 日期（常见外部写法；日期时间同归 date 类）
     expect(hucreStyleToModel({ numFmt: 'yyyy-mm-dd' })).toEqual({ numFmt: { type: 'date' } })
@@ -311,31 +303,25 @@ describe('importXlsx 映射（hucre 读取结果 → 模型）', () => {
   })
 
   it('外部常见 numFmt 识别并应用：日期格转序列数 + date 类，千分位格保留原始值 + thousands 类', async () => {
-    xlsxMock.readXlsx.mockResolvedValue({
+    const actual = await vi.importActual<typeof import('hucre/xlsx')>('hucre/xlsx')
+    xlsxMock.readXlsx.mockImplementation(actual.readXlsx)
+    const bytes = await actual.writeXlsx({
       sheets: [
         {
           name: 'Fmt',
-          rows: [],
-          cells: new Map([
-            // 外部日期格：hucre 读回 Date + 日期 numFmt
+          rows: [
             [
-              '0,0',
-              {
-                value: new Date('2023-03-15T00:00:00Z'),
-                type: 'date',
-                style: { numFmt: 'yyyy-mm-dd' },
-              },
+              { value: 45000, style: { numFmt: 'yyyy-mm-dd' } },
+              { value: 1234567.89, style: { numFmt: '#,##0.00' } },
+              { value: 0.5, style: { numFmt: '0.0%' } },
             ],
-            ['0,1', { value: 1234567.89, type: 'number', style: { numFmt: '#,##0.00' } }],
-            // 四类之外：百分比忽略（numFmt 不落地）
-            ['0,2', { value: 0.5, type: 'number', style: { numFmt: '0.0%' } }],
-          ]),
+          ],
         },
       ],
       activeSheet: 0,
     })
-    const sheet = (await importXlsx(new Uint8Array())).activeSheet
-    // 日期：Date → 1900 序列数 t='d'，样式 date 类，显示为 YYYY-MM-DD
+    const sheet = (await importXlsx(bytes)).activeSheet
+    // 日期：1900 序列数 t='d'，样式 date 类，显示为 YYYY-MM-DD
     expect(sheet.getCellData({ row: 0, col: 0 })).toMatchObject({ v: 45000, t: 'd' })
     expect(sheet.getCellStyle({ row: 0, col: 0 })?.numFmt).toEqual({ type: 'date' })
     // 千分位：原始值不变，样式 thousands 类，显示千分位分组
@@ -365,7 +351,7 @@ describe('importXlsx 映射（hucre 读取结果 → 模型）', () => {
     const bytes = await exportWorkbookXlsx(source)
     const imported = (await importXlsx(bytes)).activeSheet
 
-    // 原始值保持（date 类经 hucre Date 读回转回序列数 t='d'）
+    // 原始值保持，日期格式的数字归入 t='d'
     expect(imported.getCellData({ row: 0, col: 0 })).toMatchObject({ v: 45000, t: 'd' })
     expect(imported.getCellData({ row: 0, col: 1 })).toMatchObject({ v: 1234567.89, t: 'n' })
     expect(imported.getCellData({ row: 0, col: 2 })).toMatchObject({ v: 1234.56, t: 'n' })
@@ -530,7 +516,6 @@ describe('importXlsx 映射（hucre 读取结果 → 模型）', () => {
   })
 
   it('16384 列默认列宽不撑开渲染列数', async () => {
-    const columns = Array.from({ length: 16384 }, () => ({ width: 8.43 }))
     xlsxMock.readXlsx.mockResolvedValue({
       sheets: [
         {
@@ -540,16 +525,25 @@ describe('importXlsx 映射（hucre 读取结果 → 模型）', () => {
             ['0,0', { value: 1, type: 'number' }],
             ['0,1', { value: 2, type: 'number' }],
           ]),
-          columns,
+          columnRanges: [
+            { start: 0, end: 0, width: 12 },
+            { start: 1, end: 16383, width: 8.43 },
+          ],
         },
       ],
       activeSheet: 0,
     })
     const sheet = (await importXlsx(new Uint8Array())).activeSheet
+    expect(xlsxMock.readXlsx).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      expect.objectContaining({ columnRanges: true }),
+    )
     expect(sheet.getCellData({ row: 0, col: 1 })).toMatchObject({ v: 2 })
     expect(sheet.cols).toBeLessThan(200)
-    // 默认列宽不得外扩 KEEP_MARGIN 写进模型（否则切 sheet 会逐列 setColWidth 卡死）
-    expect(sheet.getColWidths().size).toBeLessThanOrEqual(sheet.cols)
+    expect([...sheet.getColWidths()]).toEqual([
+      [0, 89],
+      [1, 64],
+    ])
   })
 
   it('默认行列尺寸：声明值按口径换算写入模型（pt→px ×4/3、字符→px ×7+5）', async () => {

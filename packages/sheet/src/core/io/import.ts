@@ -7,9 +7,9 @@ import type {
   SheetImage as HucreSheetImage,
   Workbook as HucreWorkbook,
 } from 'hucre'
-import { isDateFormat } from 'hucre'
+import { dateToSerial, isDateFormat, serialToDate } from 'hucre'
 import { parseCsv } from 'hucre/csv'
-import { readXlsx } from 'hucre/xlsx'
+import { readXlsx, resolveThemeColor, streamXlsxRows } from 'hucre/xlsx'
 
 import type { CellData } from '../cell-store'
 import { inferCellType } from '../cell-store'
@@ -31,8 +31,8 @@ import {
 } from '../style/types'
 import { Workbook } from '../workbook'
 
-/** 导入固定走 cells Map，不按 Excel 包围盒铺稠密 rows。 */
-const XLSX_READ_OPTIONS = { readStyles: true, sparse: true } as const
+/** 稀疏单元格、按区间读取列定义，避免为整列格式展开 16384 个对象。 */
+const XLSX_READ_OPTIONS = { readStyles: true, sparse: true, columnRanges: true } as const
 
 /**
  * 导入（Phase 5）：hucre（XLSX / CSV）→ 模型。
@@ -41,7 +41,7 @@ const XLSX_READ_OPTIONS = { readStyles: true, sparse: true } as const
  * - 值：数字/字符串/布尔按类型推断写入；错误字符串（t='e'）原样存 v
  * - 公式：cell.formula（不带 '='）→ CellData.f；计算缓存由本地引擎重算填充
  *   （一次 setCells 批量 = 单命令 = 单次重算编排 + 单 undo 单元）
- * - 日期：hucre 读回 Date 对象 → 转 1900 系统序列数存 t='d'（round-trip 保真）
+ * - 日期：转 1900 系统序列数存 t='d'；纯时间和时长按源工作簿的天数存 t='n'
  * - 样式：hucre CellStyle → 模型 { fill, border, font, align, numFmt }，经 StylePool.intern 内容去重
  *   （同样式只 intern 一次；fill 只取 solid/条纹 fgColor 与渐变首色，border 线型收敛到
  *   模型 5 种，颜色缺省黑，theme 色经工作簿主题调色板解析；font/alignment 映射见
@@ -84,26 +84,10 @@ const HUCRE_BORDER_STYLE_MAP: Record<string, BorderLineStyle> = {
  */
 const THEME_INDEX_TO_HUCRE_SLOT = [1, 0, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11] as const
 
-/** 应用 Excel tint 色调调整（-1.0 ~ 1.0） */
-function applyTint(hex: string, tint?: number): string {
-  if (tint == null || tint === 0) return hex.startsWith('#') ? hex : `#${hex}`
-  const raw = hex.startsWith('#') ? hex.slice(1) : hex
-  const r = parseInt(raw.slice(0, 2), 16)
-  const g = parseInt(raw.slice(2, 4), 16)
-  const b = parseInt(raw.slice(4, 6), 16)
-  const transform = (channel: number) => {
-    const result = tint < 0 ? channel * (1 + tint) : channel + (255 - channel) * tint
-    return Math.round(Math.min(255, Math.max(0, result)))
-      .toString(16)
-      .padStart(2, '0')
-  }
-  return `#${transform(r)}${transform(g)}${transform(b)}`.toUpperCase()
-}
-
 /** hucre 颜色 → CSS 颜色（'#' + rgb；theme 经主题调色板及索引映射解析）；无法解析返回 undefined */
 function resolveColor(
   color: { rgb?: string; theme?: number; tint?: number } | undefined,
-  themeColors?: readonly string[],
+  themeColors?: HucreWorkbook['themeColors'],
 ): string | undefined {
   if (color?.rgb) {
     // xlsx 原生颜色为 AARRGGBB（8 位），去掉前导 alpha，统一归一为 '#RRGGBB'
@@ -115,8 +99,9 @@ function resolveColor(
       themeColors.length >= 4 && color.theme >= 0 && color.theme < THEME_INDEX_TO_HUCRE_SLOT.length
         ? THEME_INDEX_TO_HUCRE_SLOT[color.theme]!
         : color.theme
-    const theme = themeColors[slot]
-    if (theme) return applyTint(theme, color.tint)
+    if (!themeColors[slot]) return undefined
+    const rgb = resolveThemeColor(themeColors, slot, color.tint)
+    return rgb.startsWith('#') ? rgb : `#${rgb}`
   }
   return undefined
 }
@@ -131,7 +116,10 @@ const HUCRE_VERTICAL_MAP: Partial<Record<NonNullable<HucreAlignment['vertical']>
   { top: 'top', center: 'middle', bottom: 'bottom' }
 
 /** hucre FontStyle → 模型 font（name/vertAlign/family/charset/scheme 本期不取） */
-function hucreFontToModel(font: HucreFont, themeColors?: readonly string[]): CellFont | undefined {
+function hucreFontToModel(
+  font: HucreFont,
+  themeColors?: HucreWorkbook['themeColors'],
+): CellFont | undefined {
   const model: CellFont = {}
   const color = resolveColor(font.color, themeColors)
   if (color) model.color = color
@@ -159,10 +147,16 @@ function hucreAlignToModel(alignment: HucreAlignment): CellAlign | undefined {
   return Object.keys(model).length > 0 ? model : undefined
 }
 
+/** 忽略引号文本、转义、颜色和区域代码，保留 [h]、[m]、[s] 等累计时长标记。 */
+function isTimeOnlyFormat(numFmt: string): boolean {
+  const tokens = numFmt.replace(/"[^"]*"|[\\_*].|\[(?![hms]+\])[^\]]*\]/gi, '').split(';')[0]!
+  return /[hs]|\[m+\]|am?\/p/i.test(tokens) && !/[yd]|m{3}/i.test(tokens)
+}
+
 /**
  * xlsx 格式码 → 模型 numFmt（与 export numFmtToXlsx 对称）。识别本库四类：
  * - `[DBNum2…]`（Excel 中文大写数字）→ cnUpper
- * - 日期/时间格式（hucre isDateFormat，含内建日期 id 解析出的格式码）→ date
+ * - 日期和日期时间 → date，纯时间和时长按普通数值显示
  * - 纯 `#,##0[.00…]` 千分位分组（含会计式 `_ * #,##0.00_)…` 变体；带引号字面量/货币符号的不算）→ thousands
  * - 纯 `0` / `0.00…` → fixed（小数位数 = 0 的个数）
  * 其余（百分比、货币符号、科学计数等四类之外）返回 undefined，维持忽略现状。
@@ -170,7 +164,7 @@ function hucreAlignToModel(alignment: HucreAlignment): CellAlign | undefined {
 function xlsxNumFmtToModel(numFmt: string | undefined): NumFmt | undefined {
   if (!numFmt) return undefined
   if (numFmt.toUpperCase().includes('[DBNUM2')) return { type: 'cnUpper' }
-  if (isDateFormat(numFmt)) return { type: 'date' }
+  if (isDateFormat(numFmt)) return isTimeOnlyFormat(numFmt) ? undefined : { type: 'date' }
   // 归一化第一区段（正数段）：剥离引号字面量 / […] 段 / 转义字符 / `_x` 与 `*x` 填充
   const section = numFmt.split(';')[0]!
   const normalized = section
@@ -189,7 +183,7 @@ function xlsxNumFmtToModel(numFmt: string | undefined): NumFmt | undefined {
 /** hucre 单元格样式 → 模型样式（fill + border + font + align + numFmt；四类之外的 numFmt 忽略） */
 export function hucreStyleToModel(
   style: HucreCellStyle,
-  themeColors?: readonly string[],
+  themeColors?: HucreWorkbook['themeColors'],
 ): SheetCellStyle | undefined {
   const model: SheetCellStyle = {}
   const fill = style.fill
@@ -231,13 +225,6 @@ export function hucreStyleToModel(
   return Object.keys(model).length > 0 ? model : undefined
 }
 
-/** Date（hucre 读回的 UTC 午夜）→ 1900 系统 Excel 序列数（含 Lotus 伪闰日修正） */
-export function dateToSerial1900(date: Date): number {
-  const days = (date.getTime() - Date.UTC(1899, 11, 30)) / 86_400_000
-  // serial 60 = 伪 1900-02-29：1900-03-01（days=61）起的日期序列 = 天数差本身
-  return days >= 61 ? days : days - 1
-}
-
 /**
  * hucre 样式 memo（导入性能关键）：Excel 样式表全局共享——同一 styleIndex 的格
  * 解析出相同的 font/fill/border/alignment **子对象引用**（hucre 的 styles 池），
@@ -271,7 +258,7 @@ function styleIdOf(memo: StyleMemo, obj: object | undefined): number {
 function internStyleMemoized(
   style: HucreCellStyle,
   sheet: Sheet,
-  themeColors: readonly string[] | undefined,
+  themeColors: HucreWorkbook['themeColors'],
   memo: StyleMemo,
 ): number | undefined {
   // key 由影响 hucreStyleToModel 输出的输入决定：四个共享子对象引用 + numFmt 字符串
@@ -288,39 +275,67 @@ function internStyleMemoized(
   return id
 }
 
-/** hucre Cell → 模型 CellData（样式经目标池 intern；空值且无样式 → undefined） */
+/**
+ * hucre 的日期模式能识别无格式的 ISO 日期和本地化内置格式，序列模式则保留
+ * 1900 系统的 60 和毫秒以下精度。仅对含日期的表流式取原数值，复用已有单元格。
+ */
+async function readDateSerials(
+  buffer: ArrayBuffer | Uint8Array,
+  sheet: HucreSheet,
+  dateSystem: HucreWorkbook['dateSystem'],
+): Promise<void> {
+  const cells = sheet.cells
+  if (!cells) return
+  let remaining = 0
+  for (const cell of cells.values()) {
+    if (cell.type === 'date') remaining++
+  }
+  if (remaining === 0) return
+
+  const rows = streamXlsxRows(buffer, { sheet: sheet.name, dates: 'serial' })
+  for await (const { index, values } of rows) {
+    for (let col = 0; col < values.length; col++) {
+      const serial = values[col]
+      if (typeof serial !== 'number') continue
+      const key = `${index},${col}`
+      const cell = cells.get(key)
+      if (cell?.type !== 'date') continue
+      cell.value = serial
+      if (cell.style?.numFmt && isTimeOnlyFormat(cell.style.numFmt)) {
+        cell.type = 'number'
+      } else if (dateSystem === '1904') {
+        // 仅转换整数日，保留原数值的小数部分。
+        const day = Math.floor(serial)
+        cell.value = dateToSerial(serialToDate(day, true)) + (serial - day)
+      }
+      remaining--
+    }
+    if (remaining === 0) break
+  }
+}
+
+/** 普通格和合并锚点共用值映射，样式由各自的路径合成。 */
 function hucreCellToData(
-  cell: HucreCell,
-  sheet: Sheet,
-  themeColors: readonly string[] | undefined,
-  styleMemo: StyleMemo,
+  cell: HucreCell | undefined,
+  styleId: number | undefined,
 ): CellData | undefined {
-  let styleId: number | undefined
-  if (cell.style) {
-    styleId = internStyleMemoized(cell.style, sheet, themeColors, styleMemo)
-  }
-  if (cell.formula) {
+  const data: CellData = styleId != null ? { s: styleId } : {}
+  const value = cell?.value
+  if (cell?.formula) {
     // 只写公式原文（f）；计算缓存由命令后重算填充
-    return styleId != null ? { f: cell.formula, s: styleId } : { f: cell.formula }
+    data.f = cell.formula
+  } else if (value instanceof Date) {
+    data.v = dateToSerial(value)
+    data.t = 'd'
+  } else if (cell?.type === 'error') {
+    data.v = String(value ?? '')
+    data.t = 'e'
+  } else if (value != null && value !== '') {
+    data.v = value
+    data.t = cell?.type === 'date' ? 'd' : inferCellType(value)
+  } else if (styleId == null) {
+    return undefined
   }
-  const value = cell.value
-  if (value instanceof Date) {
-    const data: CellData = { v: dateToSerial1900(value), t: 'd' }
-    if (styleId != null) data.s = styleId
-    return data
-  }
-  if (cell.type === 'error') {
-    // 错误格：t='e'（值 = 错误码字符串）
-    const data: CellData = { v: typeof value === 'string' ? value : String(value ?? ''), t: 'e' }
-    if (styleId != null) data.s = styleId
-    return data
-  }
-  if (value == null || value === '') {
-    return styleId != null ? { s: styleId } : undefined
-  }
-  const t = inferCellType(value)
-  const data: CellData = { v: value, ...(t ? { t } : {}) }
-  if (styleId != null) data.s = styleId
   return data
 }
 
@@ -359,7 +374,7 @@ function synthesizeMergeAnchorData(
   m: { startRow: number; startCol: number; endRow: number; endCol: number },
   cells: ReadonlyMap<string, HucreCell>,
   target: Sheet,
-  themeColors: readonly string[] | undefined,
+  themeColors: HucreWorkbook['themeColors'],
 ): CellData | undefined {
   const anchorKey = `${m.startRow},${m.startCol}`
   const anchorCell = cells.get(anchorKey)
@@ -479,28 +494,7 @@ function synthesizeMergeAnchorData(
     styleId = target.stylePool.intern(finalStyle)
   }
 
-  // 5. 组装 CellData
-  if (retainedCell?.formula) {
-    return styleId != null ? { f: retainedCell.formula, s: styleId } : { f: retainedCell.formula }
-  }
-  const value = retainedCell?.value
-  if (value instanceof Date) {
-    const data: CellData = { v: dateToSerial1900(value), t: 'd' }
-    if (styleId != null) data.s = styleId
-    return data
-  }
-  if (retainedCell?.type === 'error') {
-    const data: CellData = { v: typeof value === 'string' ? value : String(value ?? ''), t: 'e' }
-    if (styleId != null) data.s = styleId
-    return data
-  }
-  if (value == null || value === '') {
-    return styleId != null ? { s: styleId } : undefined
-  }
-  const t = inferCellType(value)
-  const data: CellData = { v: value, ...(t ? { t } : {}) }
-  if (styleId != null) data.s = styleId
-  return data
+  return hucreCellToData(retainedCell, styleId)
 }
 
 /**
@@ -512,10 +506,14 @@ function synthesizeMergeAnchorData(
 function applyHucreSheet(
   target: Sheet,
   source: HucreSheet,
-  themeColors: readonly string[] | undefined,
+  themeColors: HucreWorkbook['themeColors'],
 ): void {
   // 样式 memo 绑定当前 sheet（StyleId 由 target.stylePool 独立分配，禁止跨 sheet 共享）
   const styleMemo = createStyleMemo()
+  function readCell(cell: HucreCell): CellData | undefined {
+    const styleId = cell.style && internStyleMemoized(cell.style, target, themeColors, styleMemo)
+    return hucreCellToData(cell, styleId)
+  }
   // 实际使用范围（有值格 ∪ 合并 ∪ 图片锚点）：渲染尺寸据此收敛，避免稠密
   // 行数组几何（Excel 最大 16384 列 → VTable 构造 16384 列实测 ~15s 卡死）
   let maxUsedRow = 0
@@ -576,7 +574,7 @@ function applyHucreSheet(
         const col = Number(key.slice(comma + 1))
         const keyNum = row * COVERED_STRIDE + col
         if (covered.has(keyNum) || mergeAnchors.has(keyNum)) continue
-        const data = hucreCellToData(cell, target, themeColors, styleMemo)
+        const data = readCell(cell)
         if (data === undefined) continue
         items.push({ addr: { row, col }, data })
         if (row > maxUsedRow) maxUsedRow = row
@@ -594,7 +592,7 @@ function applyHucreSheet(
         if (row > styleLimitRow || col > styleLimitCol) continue
         const keyNum = row * COVERED_STRIDE + col
         if (covered.has(keyNum) || mergeAnchors.has(keyNum)) continue
-        const data = hucreCellToData(cell, target, themeColors, styleMemo)
+        const data = readCell(cell)
         if (data === undefined) continue
         items.push({ addr: { row, col }, data })
       }
@@ -635,27 +633,20 @@ function applyHucreSheet(
   // 默认行列尺寸：同样模型状态不进 undo。undefined 按文件规范缺省——hucre
   // 会丢弃恰好等于 15 的 defaultRowHeight，undefined 即视为 15pt→20px；
   // 列宽缺省 8.43 字符→64px，与下方显式列宽换算同口径（MDW=7）。
-  // 只写模型默认字段不逐列写，16384 长的 columns[] 不会撑开渲染（见上）。
   target.setDefaultRowHeight(Math.round(((source.defaultRowHeight ?? 15) * 4) / 3))
   target.setDefaultColWidth(Math.round((source.defaultColWidth ?? 8.43) * 7 + 5))
-  // 行高/列宽只应用到实际渲染范围。hucre 会把 Excel 默认列宽物化成
-  // 16384 长的 columns[]；KEEP_MARGIN 外扩再写入默认宽，随后逐列
-  // setColWidth 会把切 sheet 卡在数秒（见 SheetGrid column.width）。
+  // 行高和列宽仅应用到实际使用范围，避免切换工作表时逐列设置整张表的宽度。
   if (source.rowDefs) {
     for (const [row, def] of source.rowDefs) {
       if (row > maxUsedRow) continue
       if (def?.height) target.setRowHeight(row, Math.round((def.height * 4) / 3))
     }
   }
-  if (source.columns) {
-    const colEnd = Math.min(source.columns.length, maxUsedCol + 1)
-    for (let col = 0; col < colEnd; col++) {
-      const def = source.columns[col]
-      if (def?.width) {
-        // 字符宽 → px（与 export pxToExcelColWidth 对称）
-        target.setColWidth(col, Math.round(def.width * 7 + 5))
-      }
-    }
+  for (const { start, end, width } of source.columnRanges ?? []) {
+    if (!width) continue
+    const pixels = Math.round(width * 7 + 5)
+    const last = Math.min(end, maxUsedCol)
+    for (let col = start; col <= last; col++) target.setColWidth(col, pixels)
   }
   // 渲染尺寸 = 实际使用范围（有值格 ∪ 合并 ∪ 图片锚点），不进 undo。
   target.ensureTableSize(Math.max(1, maxUsedRow + 1), Math.max(1, maxUsedCol + 1))
@@ -681,6 +672,9 @@ export async function importXlsx(
   onProgress?: (done: number, total: number) => void,
 ): Promise<Workbook> {
   const hucreWb: HucreWorkbook = await readXlsx(buffer, XLSX_READ_OPTIONS)
+  for (const sheet of hucreWb.sheets) {
+    await readDateSerials(buffer, sheet, hucreWb.dateSystem)
+  }
   return buildWorkbookFromHucre(hucreWb, onProgress)
 }
 
@@ -694,7 +688,6 @@ function buildWorkbookFromHucre(
   onProgress?: (done: number, total: number) => void,
 ): Workbook {
   const workbook = new Workbook()
-  const themeColors = hucreWb.themeColors
   const used = new Set<string>()
 
   const sheets = hucreWb.sheets
@@ -707,14 +700,14 @@ function buildWorkbookFromHucre(
     } else {
       used.add('sheet1')
     }
-    applyHucreSheet(first, sheets[0]!, themeColors)
+    applyHucreSheet(first, sheets[0]!, hucreWb.themeColors)
     onProgress?.(1, total)
   }
   for (let i = 1; i < sheets.length; i++) {
     const name = uniqueName(sheets[i]!.name, used)
     used.add(name.toLowerCase())
     workbook.addSheet(name)
-    applyHucreSheet(workbook.getSheet(name)!, sheets[i]!, themeColors)
+    applyHucreSheet(workbook.getSheet(name)!, sheets[i]!, hucreWb.themeColors)
     onProgress?.(i + 1, total)
   }
   const active = hucreWb.activeSheet ?? 0
@@ -743,7 +736,7 @@ export function importCsv(text: string, sheet: Sheet): void {
           continue
         }
         if (value instanceof Date) {
-          items.push({ addr: { row: r, col: c }, data: { v: dateToSerial1900(value), t: 'd' } })
+          items.push({ addr: { row: r, col: c }, data: { v: dateToSerial(value), t: 'd' } })
           continue
         }
         const t = inferCellType(value)

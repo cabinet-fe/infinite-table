@@ -1,6 +1,7 @@
 // 工作台纯领域助手：基于登录角色与资源能力快照的菜单/操作权限解析、列显隐/调序、
 // 选区样式更新、默认视图生成与 CSV/XLSX 导出。
 
+import { writeCsv } from 'hucre/csv'
 import { writeXlsx } from 'hucre/xlsx'
 import type { SmartGridSelectionInfo } from '../canvas/smart-grid'
 import type { CreateViewRequest, TableBundle } from '../shared/api-types'
@@ -549,30 +550,24 @@ export function buildDefaultViewPayload(
   }
 }
 
-function escapeCsvCell(text: string): string {
-  if (text.includes(',') || text.includes('"') || text.includes('\n') || text.includes('\r')) {
-    return `"${text.replace(/"/g, '""')}"`
-  }
-  return text
-}
-
 /** 导出当前可见列与记录为带 UTF-8 BOM 的 CSV 字符串 */
 export function formatRecordsAsCsv(
   columns: readonly SmartColumn[],
   records: readonly SmartRecord[],
   formatCell?: (col: SmartColumn, value: unknown) => string,
 ): string {
-  const header = columns.map((c) => escapeCsvCell(c.title)).join(',')
-  const lines = records.map((record) =>
-    columns
-      .map((col) => {
-        const raw = record[col.key]
-        const text = formatCell ? formatCell(col, raw) : scalarToText(raw)
-        return escapeCsvCell(text)
-      })
-      .join(','),
+  const rows = records.map((record) =>
+    columns.map((col) => {
+      const raw = record[col.key]
+      return formatCell ? formatCell(col, raw) : scalarToText(raw)
+    }),
   )
-  return `\uFEFF${[header, ...lines].join('\r\n')}`
+  return writeCsv(rows, { headers: columns.map((col) => col.title), bom: true })
+}
+
+/** hucre 会把 #N/A 等文本推断为错误格，仅为可能匹配的文本显式指定类型。 */
+function xlsxText(value: string) {
+  return value.startsWith('#') ? { value, type: 'string' as const } : value
 }
 
 /** 导出当前可见列与记录为 XLSX 字节（复用 hucre/xlsx） */
@@ -583,7 +578,7 @@ export async function buildRecordsXlsxBytes(
   formatCell?: (col: SmartColumn, value: unknown) => string,
 ): Promise<Uint8Array> {
   const safeName = sheetName.replace(/[\\/*?:[\]]/g, '_').slice(0, 31) || 'Sheet1'
-  const header = columns.map((c) => c.title)
+  const header = columns.map((c) => xlsxText(c.title))
   const rows = records.map((record) =>
     columns.map((col) => {
       const raw = record[col.key]
@@ -593,7 +588,7 @@ export async function buildRecordsXlsxBytes(
       if (typeof raw === 'boolean') {
         return raw
       }
-      return formatCell ? formatCell(col, raw) : scalarToText(raw)
+      return xlsxText(formatCell ? formatCell(col, raw) : scalarToText(raw))
     }),
   )
   return writeXlsx({

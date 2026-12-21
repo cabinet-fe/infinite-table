@@ -11,7 +11,7 @@
     "preview": "vp preview"
   },
   "dependencies": {
-    "@cat-kit/core": "^1.2.1",
+    "@cat-kit/core": "^1.2.2",
     "@infinitable/formulas": "workspace:*",
     "@infinitable/grid": "workspace:*",
     "@infinitable/pivot": "workspace:*",
@@ -19,10 +19,10 @@
     "@infinitable/protocol": "workspace:*",
     "@infinitable/render": "workspace:*",
     "@infinitable/table": "workspace:*",
-    "chart.js": "^4.6.2",
-    "hono": "^4.13.22",
-    "hucre": "^1.3.0",
-    "lucide-react": "^1.80.0",
+    "chart.js": "^4.6.3",
+    "hono": "^5.0.3",
+    "hucre": "^1.4.0",
+    "lucide-react": "^1.93.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5"
@@ -30,9 +30,9 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@types/bun": "^1.4.5",
-    "@types/react": "^19.3.1",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
-    "vite-plus": "1.8.0"
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite-plus": "1.11.0"
   }
 }

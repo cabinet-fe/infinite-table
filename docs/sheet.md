@@ -117,15 +117,15 @@ executeCommand
 
 ### 4. IO：xlsx 导出链路与 hucre 红线（`core/io/`）
 
-导出链路（`export.ts`）：`exportWorkbookXlsx(workbook)` → 每表 `sheetToHucreWriteSheet`（值网格 rows + cells 覆盖项 + merges + freezePane + rowDefs + defaultRowHeight/ColWidth + columns + images）→ `hucre/xlsx` 的 `writeXlsx({ sheets, activeSheet })` → ZIP 字节（`Promise<Uint8Array>`）。映射口径：
+`exportWorkbookXlsx(workbook)` 通过 `sheetToHucreWriteSheet` 将每张表的值和样式写入稀疏 `cells`，连同合并区域、冻结窗格、行列尺寸和图片交给 `hucre/xlsx` 的 `writeXlsx({ sheets, activeSheet })`，返回 ZIP 字节（`Promise<Uint8Array>`）。
 
-- 公式格：rows 放计算缓存 v，cells 放 `formula`（不带 `=`）+ `formulaResult`；
+- 公式格通过 `formula` 保存去掉 `=` 的公式原文，`formulaResult` 保存计算缓存，错误结果标记为 `formulaResultType: 'error'`。
 - 日期 `t='d'`：模型 1900 系统序列数 → 数字 + `yyyy-mm-dd` numFmt（round-trip 保真）；
 - 合并覆盖格：按 `getEffectiveStyle` 物化纯样式格（xlsx 端合并区边框取周边格外侧边，仅锚点带边框不完整）；
 - 垂直对齐补缺省：未声明 vertical 的内容格补 `center`（视图 middle 缺省 vs Excel bottom 渲染差异）；
 - 单位换算：行高 px→pt ×0.75；列宽 px→字符宽 `(px-5)/7`（导入对称 `×7+5`）。
 
-导入链路（`import.ts`）：`importXlsx(buffer, onProgress?)` → `hucre/xlsx` 的 `readXlsx`（sparse + readStyles）→ 每表 `applyHucreSheet`：事务内清空 + 批量 `setCells`（单命令单次重算）+ `mergeCellsBatch` + `insertImage`，commit 成单 undo 单元；冻结/行高/列宽为模型状态不进 undo。worker 分片链路走 `replaceWorkbookWithSnapshots`（快照直接替换目标工作簿，`beginBatch/endBatch` 合并结构事件）。`importCsv(text, sheet)` 粘贴语义覆盖活动表。
+`importXlsx(buffer, onProgress?)` 通过 `readXlsx` 读取稀疏单元格、样式和列区间。含日期的工作表用 `streamXlsxRows` 取回原始序列值，日期统一到 1900 系统，纯时间和时长保留原始天数。每表 `applyHucreSheet` 在一个事务中清空、批量 `setCells`、`mergeCellsBatch` 和 `insertImage`，形成单个 undo 单元。冻结、行高和列宽为模型状态。worker 分片链路走 `replaceWorkbookWithSnapshots`（快照直接替换目标工作簿，`beginBatch/endBatch` 合并结构事件）。`importCsv(text, sheet)` 粘贴语义覆盖活动表。
 
 **hucre 红线**：依赖仅限 xlsx/csv 导入导出的值/样式/几何映射与装配——不进模型层（模型不存 hucre 类型）、不进渲染层；边框线型收敛到模型 5 种、numFmt 只识别四类（date/thousands/cnUpper/fixed）之外的忽略。
 

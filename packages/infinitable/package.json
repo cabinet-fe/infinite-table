@@ -62,6 +62,6 @@
     "@infinitable/table": "workspace:*"
   },
   "peerDependencies": {
-    "@cat-kit/core": "^1.2.1"
+    "@cat-kit/core": "^1.2.2"
   }
 }

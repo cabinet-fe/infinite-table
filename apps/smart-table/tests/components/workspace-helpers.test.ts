@@ -361,6 +361,18 @@ describe('选区样式、列显隐排序、汇总选项与导入导出', () => {
     expect(wb.sheets[0]?.rows[1]).toEqual(['PRJ-01', '进行中', 12000, '研发部'])
   })
 
+  test('XLSX 导出保留与 Excel 错误码同名的表头和文本', async () => {
+    const bytes = await buildRecordsXlsxBytes(
+      '测试导出',
+      [{ key: 'code', title: '#N/A', type: 'text', width: 100 }],
+      [{ _id: 'r1', code: '#REF!' }],
+    )
+    const workbook = await readXlsx(bytes, { sparse: true })
+    const cells = workbook.sheets[0]!.cells!
+    expect(cells.get('0,0')).toMatchObject({ type: 'string', value: '#N/A' })
+    expect(cells.get('1,0')).toMatchObject({ type: 'string', value: '#REF!' })
+  })
+
   test('buildDefaultViewPayload 为四类视图生成合理初始配置', () => {
     const bundle: TableBundle = {
       meta: {

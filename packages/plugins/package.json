@@ -18,7 +18,7 @@
     "@infinitable/grid": "workspace:*",
     "@infinitable/protocol": "workspace:*",
     "@infinitable/render": "workspace:*",
-    "chart.js": "^4.6.2"
+    "chart.js": "^4.6.3"
   },
   "devDependencies": {
     "@infinitable/table": "workspace:*"

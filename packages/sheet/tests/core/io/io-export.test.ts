@@ -9,7 +9,6 @@ import { parseRange } from '../../../src/core/address'
 import { Sheet } from '../../../src/core/sheet'
 import { Workbook } from '../../../src/core/workbook'
 import {
-  buildColumnDefs,
   exportSheetCsv,
   exportWorkbookXlsx,
   imageToHucre,
@@ -180,8 +179,9 @@ describe('exportWorkbookXlsx 映射（hucre 输入结构）', () => {
     // ── Sheet1（'Sheet1'）
     const sheet = options.sheets[0]!
     expect(sheet.name).toBe('Sheet1')
-    // 值：数字 / 字符串 / 布尔（公式格计算值 84 进 rows；错误格 / 日期格 rows 置 null，值由 cells 覆盖）
-    expect(sheet.rows![0]).toMatchObject([42, 'hello', true, 84, null, null])
+    expect(sheet.cells?.get('0,0')?.value).toBe(42)
+    expect(sheet.cells?.get('0,1')?.value).toBe('hello')
+    expect(sheet.cells?.get('0,2')?.value).toBe(true)
     // 公式：f 不带 '='，formulaResult = 计算缓存
     expect(sheet.cells?.get('0,3')).toMatchObject({ formula: 'A1*2', formulaResult: 84 })
     // 错误格：error 类型值
@@ -197,7 +197,7 @@ describe('exportWorkbookXlsx 映射（hucre 输入结构）', () => {
       alignment: { vertical: 'center' },
     })
     // 无样式值格也落 cells 条目携带缺省居中（否则 Excel 按 bottom 渲染）
-    expect(sheet.cells?.get('0,1')).toEqual({ style: { alignment: { vertical: 'center' } } })
+    expect(sheet.cells?.get('0,1')?.style).toEqual({ alignment: { vertical: 'center' } })
     // 合并：0-based 闭区间
     expect(sheet.merges).toEqual([{ startRow: 1, startCol: 0, endRow: 2, endCol: 1 }])
     // 冻结
@@ -211,7 +211,7 @@ describe('exportWorkbookXlsx 映射（hucre 输入结构）', () => {
 
     // ── Sheet2
     expect(options.sheets[1]!.name).toBe('S2')
-    expect(options.sheets[1]!.rows![0]).toMatchObject(['x'])
+    expect(options.sheets[1]!.cells?.get('0,0')?.value).toBe('x')
     expect(options.sheets[1]!.defaultRowHeight).toBe(21)
   })
 
@@ -272,9 +272,10 @@ describe('exportWorkbookXlsx 映射（hucre 输入结构）', () => {
 
     await exportWorkbookXlsx(workbook)
     const sheetOut = lastOptions!.sheets[0]!
-    // 原始值直写 rows，不被显示格式改动
-    expect(sheetOut.rows![0]).toMatchObject([45000, 1234567.89, 1234.56, 1.005])
     const cells = sheetOut.cells!
+    expect([0, 1, 2, 3].map((col) => cells.get(`0,${col}`)?.value)).toEqual([
+      45000, 1234567.89, 1234.56, 1.005,
+    ])
     expect(cells.get('0,0')?.style?.numFmt).toBe('yyyy-mm-dd')
     expect(cells.get('0,1')?.style?.numFmt).toBe('#,##0.00')
     expect(cells.get('0,2')?.style?.numFmt).toBe('[DBNum2][$-804]General')
@@ -282,15 +283,14 @@ describe('exportWorkbookXlsx 映射（hucre 输入结构）', () => {
     expect(cells.get('1,0')).toMatchObject({ formula: 'B1', style: { numFmt: '#,##0.00' } })
   })
 
-  it('纯样式格（无值）也导出（cells 覆盖仅含 style，值保留 rows 语义）', async () => {
+  it('纯样式格保留样式与空值', async () => {
     const workbook = new Workbook()
     const sheet = workbook.activeSheet
     sheet.setCellStyle(parseRange('C3')!, { fill: { color: '#00FF00' } })
     await exportWorkbookXlsx(workbook)
     const options = lastOptions!
-    // C3 在 rows 中为 null（无值），cells 提供 style
-    expect(options.sheets[0]!.rows![2]![2]).toBeNull()
-    expect(options.sheets[0]!.rows![2]![0]).toBeUndefined()
+    expect(options.sheets[0]!.cells?.get('2,2')?.value).toBeNull()
+    expect(options.sheets[0]!.cells?.has('2,0')).toBe(false)
     expect(options.sheets[0]!.cells?.get('2,2')?.style?.fill).toEqual({
       type: 'pattern',
       pattern: 'solid',
@@ -322,24 +322,16 @@ describe('exportWorkbookXlsx 映射（hucre 输入结构）', () => {
   })
 })
 
-describe('buildColumnDefs / pxToExcelColWidth', () => {
-  it('像素列宽换算为 Excel 字符宽度并写入对应列', () => {
-    expect(pxToExcelColWidth(120)).toBe(16)
-    expect(pxToExcelColWidth(0)).toBe(1)
-
-    const columns = buildColumnDefs([
-      [0, 120],
-      [2, 145],
-    ])
-    expect(columns).toHaveLength(3)
-    expect(columns[0]).toEqual({ width: 16 })
-    expect(columns[1]).toEqual({})
-    expect(columns[2]).toEqual({ width: 20 })
-  })
-
-  it('空列宽不产生 columns 定义', () => {
-    expect(buildColumnDefs([])).toEqual([])
-  })
+it('列宽按实际坐标换算，保留中间的默认列宽', async () => {
+  expect(pxToExcelColWidth(0)).toBe(1)
+  const workbook = new Workbook()
+  workbook.activeSheet.setColWidth(0, 120)
+  workbook.activeSheet.setColWidth(16383, 145)
+  await exportWorkbookXlsx(workbook)
+  const columns = lastOptions!.sheets[0]!.columns!
+  expect(columns[0]?.width).toBe(16)
+  expect(columns[1]?.width).toBeUndefined()
+  expect(columns[16383]?.width).toBe(20)
 })
 
 describe('exportSheetCsv', () => {

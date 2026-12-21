@@ -1,6 +1,7 @@
 // round-trip 保真测试（迁移自 sheet-core core/io/__test__/io-roundtrip.test.ts，断言口径不变）
 // 真实 hucre 读写，非 mock：导出 → 再导入 → 值 / 公式 / 合并 / 样式 / 冻结 / 行高 / 浮动图抽样断言一致。
 
+import { readXlsx, writeXlsx } from 'hucre/xlsx'
 import { describe, expect, it } from 'vitest'
 
 import { parseRange } from '../../../src/core/address'
@@ -75,6 +76,64 @@ function buildWorkbook(): Workbook {
 }
 
 describe('XLSX round-trip（导出 → 导入）', () => {
+  it('区分文本与同名错误值，保留末尾空行的行高', async () => {
+    const workbook = new Workbook()
+    const sheet = workbook.activeSheet
+    sheet.setCellValue({ row: 0, col: 0 }, '#N/A')
+    sheet.setCell({ row: 0, col: 1 }, { v: '#N/A', t: 'e' })
+    sheet.setCellFormula({ row: 0, col: 2 }, '=1/0')
+    sheet.setCellFormula({ row: 0, col: 3 }, '="#DIV/0!"')
+    sheet.setRowHeight(10000, 40)
+    const bytes = await exportWorkbookXlsx(workbook)
+    const file = await readXlsx(bytes, { sparse: true })
+    expect(file.sheets[0]!.rowDefs?.get(10000)?.height).toBe(30)
+    const cells = file.sheets[0]!.cells!
+    expect(cells.get('0,2')).toMatchObject({ formulaResult: '#DIV/0!', formulaResultType: 'error' })
+    expect(cells.get('0,3')?.formulaResult).toBe('#DIV/0!')
+    expect(cells.get('0,3')?.formulaResultType).toBeUndefined()
+    const imported = (await importXlsx(bytes)).activeSheet
+    expect(imported.getCellData({ row: 0, col: 0 })).toMatchObject({ v: '#N/A', t: 's' })
+    expect(imported.getCellData({ row: 0, col: 1 })).toMatchObject({ v: '#N/A', t: 'e' })
+  })
+
+  it.each(['1900', '1904'] as const)(
+    '%s 日期系统中保留纯时间、合并格时长的数值，日期时间按日期导入',
+    async (dateSystem) => {
+      const bytes = await writeXlsx({
+        dateSystem,
+        sheets: [
+          {
+            name: '工时',
+            rows: [[0.123456789, 1.25, null, 45306.123456789, 60]],
+            merges: [{ startRow: 0, startCol: 1, endRow: 0, endCol: 2 }],
+            cells: new Map([
+              ['0,0', { style: { numFmt: 'h"时"mm"分"ss"秒"', font: { bold: true } } }],
+              ['0,1', { style: { numFmt: '[h]:mm:ss' } }],
+              ['0,3', { style: { numFmt: 'yyyy-mm-dd hh:mm:ss' } }],
+              ['0,4', { style: { numFmt: 'yyyy-mm-dd' } }],
+            ]),
+          },
+        ],
+      })
+      const workbook = await importXlsx(bytes)
+      const sheet = workbook.activeSheet
+      expect(sheet.getCellStyle({ row: 0, col: 0 })?.font?.bold).toBe(true)
+      const roundtrip = await importXlsx(await exportWorkbookXlsx(workbook))
+      for (const target of [sheet, roundtrip.activeSheet]) {
+        const offset = dateSystem === '1900' ? 0 : 1462
+        expect(target.getCellData({ row: 0, col: 3 })).toMatchObject({
+          t: 'd',
+          v: 45306.123456789 + offset,
+        })
+        expect(target.getCellData({ row: 0, col: 4 })).toMatchObject({ v: 60 + offset, t: 'd' })
+        expect(target.getCellData({ row: 0, col: 0 })).toMatchObject({ v: 0.123456789, t: 'n' })
+        expect(target.getCellData({ row: 0, col: 1 })).toMatchObject({ v: 1.25, t: 'n' })
+        expect(target.getCellStyle({ row: 0, col: 0 })?.numFmt).toBeUndefined()
+        expect(target.getCellStyle({ row: 0, col: 1 })?.numFmt).toBeUndefined()
+      }
+    },
+  )
+
   it('值 / 公式 / 合并 / 样式 / 冻结 / 行高 / 列宽 / 日期 / 错误格 / 跨表公式一致', async () => {
     const source = buildWorkbook()
     const buffer = await exportWorkbookXlsx(source)
@@ -232,6 +291,14 @@ describe('XLSX round-trip（导出 → 导入）', () => {
 })
 
 describe('CSV round-trip（导出 → 导入）', () => {
+  it('日期按 1900 系统转换，跨过伪闰日并保留 UTC 时间', () => {
+    const sheet = new Sheet()
+    importCsv('1900-01-01,1900-02-28,1900-03-01,2021-01-01,2021-01-01T06:00:00', sheet)
+    expect([0, 1, 2, 3, 4].map((col) => sheet.getCellData({ row: 0, col })?.v)).toEqual([
+      1, 59, 61, 44197, 44197.25,
+    ])
+  })
+
   it('值 / 公式计算值 / 合并锚点显示 / 类型推断', () => {
     const workbook = new Workbook()
     const sheet = workbook.activeSheet
