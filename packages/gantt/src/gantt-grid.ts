@@ -28,6 +28,7 @@ import {
   type GanttPainterHooks,
   type GanttPainterRelated,
   type GanttPainterRowData,
+  type GanttRowSummary,
 } from './gantt-painter.js'
 import type { TimeRange } from './calendar.js'
 import {
@@ -94,6 +95,99 @@ interface TaskDelta {
   taskId: string
   before: GanttTask | undefined
   after: GanttTask | undefined
+}
+
+interface SummaryAggregate {
+  minStart: number
+  maxEnd: number
+  weightedProgress: number
+  totalDuration: number
+  progressSum: number
+  taskCount: number
+}
+
+const WIDE_PARENT_CHILD_THRESHOLD = 64
+
+function computeOwnSummary(tasks: readonly GanttTask[] | undefined): SummaryAggregate | undefined {
+  if (!tasks || tasks.length === 0) return undefined
+  let minStart = Infinity
+  let maxEnd = -Infinity
+  let weightedProgress = 0
+  let totalDuration = 0
+  let progressSum = 0
+  for (const task of tasks) {
+    if (task.start < minStart) minStart = task.start
+    if (task.end > maxEnd) maxEnd = task.end
+    const rawP = task.progress ?? 0
+    const p = Number.isFinite(rawP) ? rawP : 0
+    const dur = Math.max(0, task.end - task.start)
+    weightedProgress += p * dur
+    totalDuration += dur
+    progressSum += p
+  }
+  return {
+    minStart,
+    maxEnd,
+    weightedProgress,
+    totalDuration,
+    progressSum,
+    taskCount: tasks.length,
+  }
+}
+
+function mergeSummaryAggregate(
+  target: SummaryAggregate | undefined,
+  source: SummaryAggregate | undefined,
+): SummaryAggregate | undefined {
+  if (!source || source.taskCount === 0) return target
+  if (!target) {
+    return {
+      minStart: source.minStart,
+      maxEnd: source.maxEnd,
+      weightedProgress: source.weightedProgress,
+      totalDuration: source.totalDuration,
+      progressSum: source.progressSum,
+      taskCount: source.taskCount,
+    }
+  }
+  if (source.minStart < target.minStart) target.minStart = source.minStart
+  if (source.maxEnd > target.maxEnd) target.maxEnd = source.maxEnd
+  target.weightedProgress += source.weightedProgress
+  target.totalDuration += source.totalDuration
+  target.progressSum += source.progressSum
+  target.taskCount += source.taskCount
+  return target
+}
+
+function sameSummaryAggregate(
+  a: SummaryAggregate | undefined,
+  b: SummaryAggregate | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.minStart === b.minStart &&
+    a.maxEnd === b.maxEnd &&
+    a.weightedProgress === b.weightedProgress &&
+    a.totalDuration === b.totalDuration &&
+    a.progressSum === b.progressSum &&
+    a.taskCount === b.taskCount
+  )
+}
+
+function toRowSummary(agg: SummaryAggregate): GanttRowSummary {
+  const progress =
+    agg.totalDuration > 0
+      ? agg.weightedProgress / agg.totalDuration
+      : agg.taskCount > 0
+        ? agg.progressSum / agg.taskCount
+        : 0
+  return {
+    start: agg.minStart,
+    end: agg.maxEnd,
+    progress: clamp(progress, 0, 1),
+    taskCount: agg.taskCount,
+  }
 }
 
 const EMPTY_TASKS: readonly GanttTask[] = []
@@ -378,9 +472,20 @@ export class GanttGrid {
   >()
   private readonly rightHeightRowIds = new Set<string>()
   private readonly currentRowIdSet = new Set<string>()
+  private readonly parentIdByRow = new Map<string, string>()
+  private readonly childrenByRow = new Map<string, string[]>()
+  private readonly rowDepth = new Map<string, number>()
+  private treeBfsOrder: string[] = []
+  private readonly rowOwnAgg = new Map<string, SummaryAggregate>()
+  private readonly rowSubtreeAgg = new Map<string, SummaryAggregate>()
+  private readonly rowSummaries = new Map<string, GanttRowSummary>()
+  private contentRangeCache: { revision: number; range: TimeRange | null } | null = null
 
   private selectedTaskIdValue: string | null = null
   private hoveredTaskIdValue: string | null = null
+  private hoveredRowIdValue: string | null = null
+  private lastCursor = ''
+  private lastPointerPoint: { x: number; y: number } | null = null
   private relatedValue: GanttPainterRelated | null = null
   private drag: ActiveDrag | null = null
   private pan: { lastX: number } | null = null
@@ -628,6 +733,7 @@ export class GanttGrid {
       this.hoveredTaskIdValue = null
       this.emit('hover', null)
     }
+    this.hoveredRowIdValue = null
     this.requestRender()
   }
 
@@ -1142,7 +1248,7 @@ export class GanttGrid {
 
   setTheme(override: GanttThemeOverride): void {
     if (this.destroyed) return
-    this.themeValue = { ...this.themeValue, ...override }
+    this.themeValue = createGanttTheme(override, this.themeValue)
     this.requestRender()
   }
 
@@ -1235,7 +1341,7 @@ export class GanttGrid {
       if (flatRows) {
         const task = this.internalTask(item.id)
         if (!task) {
-          painterRows.push({ item, index: null, result: null })
+          painterRows.push({ item, index: null, result: null, summary: null })
           continue
         }
         const result = querySingleTask(
@@ -1249,12 +1355,17 @@ export class GanttGrid {
         if (result.mode === 'density') densityRows++
         else detailRows++
         visibleTaskCount += result.totalVisible
-        painterRows.push({ item, index: null, result })
+        painterRows.push({ item, index: null, result, summary: null })
         continue
       }
       const tasks = this.rowTasks.get(item.id)
       if (!tasks || tasks.length === 0) {
-        painterRows.push({ item, index: null, result: null })
+        painterRows.push({
+          item,
+          index: null,
+          result: null,
+          summary: this.rowSummaries.get(item.id) ?? null,
+        })
         continue
       }
       const index = tasks.length > 1 ? this.ensureRowIndex(item.id) : null
@@ -1275,7 +1386,7 @@ export class GanttGrid {
       if (result.mode === 'density') densityRows++
       else detailRows++
       visibleTaskCount += result.totalVisible
-      painterRows.push({ item, index, result })
+      painterRows.push({ item, index, result, summary: null })
     }
     const dependencyLayer =
       densityRows === 0 && visibleTaskCount > 0 && visibleTaskCount <= this.dependencyLimitValue
@@ -1343,8 +1454,11 @@ export class GanttGrid {
         getTask: (taskId) => this.internalTask(taskId),
         selectedTaskId: this.selectedTaskIdValue,
         hoveredTaskId: this.hoveredTaskIdValue,
+        hoveredRowId: this.hoveredRowIdValue,
         related: this.relatedValue,
         drag: painterDrag,
+        calendars: this.schedulerData.calendars,
+        contentRange: this.getContentRange(),
         hooks: this.hooks,
         options: {
           laneHeight: this.laneHeightValue,
@@ -1378,8 +1492,11 @@ export class GanttGrid {
     }
     for (const unbind of this.bindings) unbind()
     this.bindings.length = 0
+    this.updateCursor('')
+    this.lastPointerPoint = null
     this.drag = null
     this.pan = null
+    this.hoveredRowIdValue = null
     this.activePointerId = null
     this.listeners.frame.clear()
     this.listeners.selection.clear()
@@ -1496,6 +1613,13 @@ export class GanttGrid {
       this.layoutValue = layout
       for (const [id, height] of this.explicitLeftHeights) layout.setLeftHeight(id, height)
       this.currentRowIdSet.clear()
+      this.parentIdByRow.clear()
+      this.childrenByRow.clear()
+      this.rowDepth.clear()
+      this.treeBfsOrder = []
+      this.rowOwnAgg.clear()
+      this.rowSubtreeAgg.clear()
+      this.rowSummaries.clear()
       this.rowTasks.clear()
       this.rowIndices.clear()
       return
@@ -1513,7 +1637,48 @@ export class GanttGrid {
       layout.setLeftHeight(id, height)
     }
     this.currentRowIdSet.clear()
+    this.parentIdByRow.clear()
+    this.childrenByRow.clear()
+    this.rowDepth.clear()
+    this.treeBfsOrder = []
+    this.rowOwnAgg.clear()
+    this.rowSubtreeAgg.clear()
+    this.rowSummaries.clear()
     for (const row of this.currentRows) this.currentRowIdSet.add(row.id)
+    for (const row of this.currentRows) {
+      const pid = row.parentId
+      if (pid !== undefined && pid !== row.id && this.currentRowIdSet.has(pid)) {
+        this.parentIdByRow.set(row.id, pid)
+        let children = this.childrenByRow.get(pid)
+        if (!children) {
+          children = []
+          this.childrenByRow.set(pid, children)
+        }
+        children.push(row.id)
+      }
+    }
+    if (this.parentIdByRow.size > 0) {
+      // 从所有带子树的根节点出发做迭代 BFS，建立无环层序与深度表（O(N)，不爆栈）
+      const order: string[] = []
+      for (const row of this.currentRows) {
+        if (!this.parentIdByRow.has(row.id) && this.childrenByRow.has(row.id)) {
+          this.rowDepth.set(row.id, 0)
+          order.push(row.id)
+        }
+      }
+      for (let head = 0; head < order.length; head++) {
+        const currentId = order[head]!
+        const children = this.childrenByRow.get(currentId)
+        if (!children) continue
+        const nextDepth = this.rowDepth.get(currentId)! + 1
+        for (const childId of children) {
+          if (this.rowDepth.has(childId)) continue
+          this.rowDepth.set(childId, nextDepth)
+          order.push(childId)
+        }
+      }
+      this.treeBfsOrder = order
+    }
   }
 
   private rowIdsForTask(task: GanttTask): string[] {
@@ -1599,6 +1764,193 @@ export class GanttGrid {
         this.rebuildRowIndex(rowId, tasks)
       }
     })
+    this.recomputeSummaries()
+  }
+
+  /** O(N) 自底向上一次汇总全部无直接任务的树形父行起止时间与加权进度 */
+  private recomputeSummaries(): void {
+    this.rowOwnAgg.clear()
+    this.rowSubtreeAgg.clear()
+    this.rowSummaries.clear()
+    if (this.treeBfsOrder.length === 0 || this.rowTasks.size === 0) return
+
+    for (let i = this.treeBfsOrder.length - 1; i >= 0; i--) {
+      const rowId = this.treeBfsOrder[i]!
+      const own = computeOwnSummary(this.rowTasks.get(rowId))
+      if (own) this.rowOwnAgg.set(rowId, own)
+
+      let subtree = own ? { ...own } : undefined
+      const children = this.childrenByRow.get(rowId)
+      if (children) {
+        for (const childId of children) {
+          subtree = mergeSummaryAggregate(subtree, this.rowSubtreeAgg.get(childId))
+        }
+      }
+
+      if (subtree && subtree.taskCount > 0) {
+        this.rowSubtreeAgg.set(rowId, subtree)
+        if (!own) {
+          this.rowSummaries.set(rowId, toRowSummary(subtree))
+        }
+      }
+    }
+  }
+
+  /** 增量更新受变动任务所在行及其祖先链汇总，跳过无关分支与宽父行全扫 */
+  private updateSummariesForRows(changedRowIds: ReadonlySet<string>): void {
+    if (this.treeBfsOrder.length === 0 || changedRowIds.size === 0) return
+
+    const dirtyByDepth = new Map<number, Set<string>>()
+    const childDeltasByParent = new Map<
+      string,
+      Map<string, { before: SummaryAggregate | undefined; after: SummaryAggregate | undefined }>
+    >()
+    let maxDepth = -1
+
+    const markDirty = (rowId: string): void => {
+      const depth = this.rowDepth.get(rowId)
+      if (depth === undefined) return
+      let bucket = dirtyByDepth.get(depth)
+      if (!bucket) {
+        bucket = new Set()
+        dirtyByDepth.set(depth, bucket)
+      }
+      bucket.add(rowId)
+      if (depth > maxDepth) maxDepth = depth
+    }
+
+    for (const rowId of changedRowIds) {
+      if (!this.rowDepth.has(rowId)) continue
+      const own = computeOwnSummary(this.rowTasks.get(rowId))
+      if (own) this.rowOwnAgg.set(rowId, own)
+      else this.rowOwnAgg.delete(rowId)
+      markDirty(rowId)
+    }
+
+    if (maxDepth < 0) return
+
+    for (let depth = maxDepth; depth >= 0; depth--) {
+      const bucket = dirtyByDepth.get(depth)
+      if (!bucket) continue
+
+      for (const rowId of bucket) {
+        const before = this.rowSubtreeAgg.get(rowId)
+        const own = this.rowOwnAgg.get(rowId)
+        const children = this.childrenByRow.get(rowId)
+        let after: SummaryAggregate | undefined
+
+        if (!children || children.length === 0) {
+          after = own ? { ...own } : undefined
+        } else {
+          const deltas = childDeltasByParent.get(rowId)
+          let usedFastPath = false
+          if (
+            before &&
+            deltas &&
+            children.length > WIDE_PARENT_CHILD_THRESHOLD &&
+            !changedRowIds.has(rowId)
+          ) {
+            let needsFullScan = false
+            for (const delta of deltas.values()) {
+              if (
+                delta.before &&
+                delta.before.minStart <= before.minStart &&
+                (!delta.after || delta.after.minStart > before.minStart)
+              ) {
+                needsFullScan = true
+                break
+              }
+              if (
+                delta.before &&
+                delta.before.maxEnd >= before.maxEnd &&
+                (!delta.after || delta.after.maxEnd < before.maxEnd)
+              ) {
+                needsFullScan = true
+                break
+              }
+            }
+            if (!needsFullScan) {
+              const next: SummaryAggregate = { ...before }
+              for (const delta of deltas.values()) {
+                if (delta.before) {
+                  next.weightedProgress -= delta.before.weightedProgress
+                  next.totalDuration -= delta.before.totalDuration
+                  next.progressSum -= delta.before.progressSum
+                  next.taskCount -= delta.before.taskCount
+                }
+                if (delta.after) {
+                  if (delta.after.minStart < next.minStart) next.minStart = delta.after.minStart
+                  if (delta.after.maxEnd > next.maxEnd) next.maxEnd = delta.after.maxEnd
+                  next.weightedProgress += delta.after.weightedProgress
+                  next.totalDuration += delta.after.totalDuration
+                  next.progressSum += delta.after.progressSum
+                  next.taskCount += delta.after.taskCount
+                }
+              }
+              if (next.taskCount > 0) {
+                if (next.weightedProgress < 0) next.weightedProgress = 0
+                if (next.totalDuration < 0) next.totalDuration = 0
+                if (next.progressSum < 0) next.progressSum = 0
+                after = next
+                usedFastPath = true
+              }
+            }
+          }
+
+          if (!usedFastPath) {
+            after = own ? { ...own } : undefined
+            for (const childId of children) {
+              after = mergeSummaryAggregate(after, this.rowSubtreeAgg.get(childId))
+            }
+          }
+        }
+
+        if (after && after.taskCount > 0) {
+          this.rowSubtreeAgg.set(rowId, after)
+          if (!own) this.rowSummaries.set(rowId, toRowSummary(after))
+          else this.rowSummaries.delete(rowId)
+        } else {
+          after = undefined
+          this.rowSubtreeAgg.delete(rowId)
+          this.rowSummaries.delete(rowId)
+        }
+
+        if (sameSummaryAggregate(before, after)) continue
+        const parentId = this.parentIdByRow.get(rowId)
+        if (parentId !== undefined) {
+          let parentDeltas = childDeltasByParent.get(parentId)
+          if (!parentDeltas) {
+            parentDeltas = new Map()
+            childDeltasByParent.set(parentId, parentDeltas)
+          }
+          parentDeltas.set(rowId, { before, after })
+          markDirty(parentId)
+        }
+      }
+    }
+  }
+
+  /** 按 revision 缓存全部任务的时间包络，供细轨横向滚动指示器使用 */
+  private getContentRange(): TimeRange | null {
+    const rev = this.scheduler.revision
+    if (this.contentRangeCache && this.contentRangeCache.revision === rev) {
+      return this.contentRangeCache.range
+    }
+    const tasks = this.schedulerData.tasks
+    if (tasks.length === 0) {
+      this.contentRangeCache = { revision: rev, range: null }
+      return null
+    }
+    let minStart = Infinity
+    let maxEnd = -Infinity
+    for (const task of tasks) {
+      if (task.start < minStart) minStart = task.start
+      if (task.end > maxEnd) maxEnd = task.end
+    }
+    const range =
+      Number.isFinite(minStart) && Number.isFinite(maxEnd) ? { start: minStart, end: maxEnd } : null
+    this.contentRangeCache = { revision: rev, range }
+    return range
   }
 
   private removeTaskFromRow(rowId: string, taskId: string): void {
@@ -1616,6 +1968,7 @@ export class GanttGrid {
 
   /** 按差量更新行成员与相关行索引；批量改高保持首可见行锚点，不触碰无关行 */
   private applyTaskDeltas(deltas: readonly TaskDelta[]): void {
+    const summaryAffected = new Set<string>()
     const update = () => {
       const affected = new Set<string>()
       for (const delta of deltas) {
@@ -1629,6 +1982,7 @@ export class GanttGrid {
         for (const rowId of oldIds) {
           if (newSet.has(rowId)) continue
           this.removeTaskFromRow(rowId, delta.taskId)
+          summaryAffected.add(rowId)
           if (this.rowTasks.has(rowId)) affected.add(rowId)
         }
         if (!delta.after) continue
@@ -1643,6 +1997,7 @@ export class GanttGrid {
           else list.push(delta.after)
           this.rowTaskSnapshots.delete(rowId)
           affected.add(rowId)
+          summaryAffected.add(rowId)
         }
       }
       for (const rowId of affected) {
@@ -1660,6 +2015,7 @@ export class GanttGrid {
     // 有左栏测量时暂缓上限 clamp，由同帧 render 完成左右两侧测量后统一收敛
     if (this.measureLeftRow) batchGanttRowLayoutHeightUpdatesDeferred(this.layoutValue, update)
     else this.layoutValue.batchHeightUpdates(update)
+    this.updateSummariesForRows(summaryAffected)
   }
 
   /** 提交路径：共享调度器数组已原位替换任务，仅增量更新受影响行索引 */
@@ -1746,6 +2102,7 @@ export class GanttGrid {
       this.bind(target, 'pointermove', (event) => this.onPointerMove(event))
       this.bind(target, 'pointerup', (event) => this.onPointerUp(event))
       this.bind(target, 'pointercancel', (event) => this.onPointerCancel(event))
+      this.bind(target, 'pointerleave', () => this.onPointerLeave())
       this.bind(target, 'wheel', (event) => this.onWheel(event))
     }
     const keyTarget = this.keyTarget
@@ -1798,6 +2155,31 @@ export class GanttGrid {
     return pointer.pointerId !== undefined && pointer.pointerId === this.activePointerId
   }
 
+  private updateCursor(cursor: string): void {
+    if (this.lastCursor === cursor) return
+    const target = this.eventTarget as { style?: { cursor?: string } } | undefined
+    if (target && target.style && typeof target.style === 'object') {
+      target.style.cursor = cursor
+      this.lastCursor = cursor
+    }
+  }
+
+  private setHoveredRow(rowId: string | null): void {
+    if (this.hoveredRowIdValue === rowId) return
+    this.hoveredRowIdValue = rowId
+    this.requestRender()
+  }
+
+  private cursorForHit(hit: GanttHit | null, y: number): string {
+    if (y < this.headerHeightValue) return 'grab'
+    if (hit && hit.kind === 'task') {
+      if (hit.task.milestone || hit.task.start === hit.task.end) return 'pointer'
+      if (hit.edge === 'start' || hit.edge === 'end') return 'ew-resize'
+      return 'grab'
+    }
+    return 'default'
+  }
+
   private onPointerDown(event: Event): void {
     if (this.destroyed) return
     const pointer = event as PointerLikeEvent
@@ -1807,6 +2189,7 @@ export class GanttGrid {
     const point = this.optionalEventPoint(event)
     if (!point) return
     const { x, y } = point
+    this.lastPointerPoint = point
     this.activePointerId = pointer.pointerId ?? null
     const target = event.currentTarget ?? this.eventTarget
     if (this.activePointerId !== null && target) {
@@ -1821,6 +2204,7 @@ export class GanttGrid {
     }
     if (y < this.headerHeightValue) {
       this.pan = { lastX: x }
+      this.updateCursor('grabbing')
       return
     }
     const hit = this.hitTest(x, y)
@@ -1829,6 +2213,7 @@ export class GanttGrid {
       const mode: GanttDragMode =
         hit.edge === 'start' ? 'resize-start' : hit.edge === 'end' ? 'resize-end' : 'move'
       this.beginDrag({ taskId: hit.taskId, mode, originTime: this.axisValue.xToTime(x) })
+      this.updateCursor(mode === 'move' ? 'grabbing' : 'ew-resize')
     } else {
       this.selectTask(null)
     }
@@ -1841,18 +2226,29 @@ export class GanttGrid {
     const point = this.optionalEventPoint(event)
     if (!point) return
     const { x, y } = point
+    this.lastPointerPoint = point
     if (this.pan) {
       const delta = this.pan.lastX - x
       this.pan.lastX = x
       if (delta !== 0) this.panByPx(delta)
+      this.updateCursor('grabbing')
       return
     }
     if (this.drag) {
       this.updateDrag(this.axisValue.xToTime(x))
+      this.updateCursor(this.drag.mode === 'move' ? 'grabbing' : 'ew-resize')
+      return
+    }
+    if (y < this.headerHeightValue) {
+      this.setHoveredTask(null)
+      this.setHoveredRow(null)
+      this.updateCursor('grab')
       return
     }
     const hit = this.hitTest(x, y)
+    this.setHoveredRow(hit ? hit.rowId : null)
     this.setHoveredTask(hit && hit.kind === 'task' ? hit.taskId : null)
+    this.updateCursor(this.cursorForHit(hit, y))
   }
 
   private onPointerUp(event: Event): void {
@@ -1887,8 +2283,13 @@ export class GanttGrid {
         }
       }
     }
-    if (!hadDrag && !hadPan) return
     if (hadDrag) this.endDrag(true)
+    if (point) {
+      const hit = point.y < this.headerHeightValue ? null : this.hitTest(point.x, point.y)
+      this.updateCursor(this.cursorForHit(hit, point.y))
+    } else if (hadDrag || hadPan) {
+      this.updateCursor('default')
+    }
   }
 
   private onPointerCancel(event: Event): void {
@@ -1898,6 +2299,15 @@ export class GanttGrid {
     this.pan = null
     this.activePointerId = null
     this.cancelDrag()
+    this.updateCursor('default')
+  }
+
+  private onPointerLeave(): void {
+    this.lastPointerPoint = null
+    if (this.destroyed || this.drag !== null || this.pan !== null) return
+    this.setHoveredTask(null)
+    this.setHoveredRow(null)
+    this.updateCursor('default')
   }
 
   private onWheel(event: Event): void {
@@ -1923,6 +2333,14 @@ export class GanttGrid {
     if (!this.drag && !this.pan) return
     if (this.drag) this.cancelDrag()
     this.pan = null
+    this.activePointerId = null
+    if (this.lastPointerPoint) {
+      const { x, y } = this.lastPointerPoint
+      const hit = y < this.headerHeightValue ? null : this.hitTest(x, y)
+      this.updateCursor(this.cursorForHit(hit, y))
+    } else {
+      this.updateCursor('default')
+    }
     if (event.cancelable) event.preventDefault()
   }
 }

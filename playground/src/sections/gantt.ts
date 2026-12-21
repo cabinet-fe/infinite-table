@@ -1,12 +1,25 @@
 // 甘特计划演示区：GanttScheduler 真实排期 + GanttGrid 时间轴画布，左侧为自绘 DOM 行面板。
 // 左侧只挂载 GanttGridFrame 中的可见 + 缓冲行，y / height / headerHeight / scrollTop 与右侧
-// Canvas 同帧共享；行高经 measureLeftRow 回传（项目 WBS 与人员设备卡片使用不同行高，并随
-// 视口高度自适应），滚轮转发、展开收起、选中依赖、拖动改期 / Esc / 冲突均经引擎 API 驱动。
+// Canvas 同帧共享；基础行高经 measureLeftRow 回传，资源多泳道行高由引擎 rightHeight 自动驱动，
+// 滚轮转发、展开收起、悬停选中联动、拖动改期 / Esc / 冲突均经引擎 API 驱动。
 // 页面控件面（工具栏 / 反馈条）由 GanttPage 以 shadcn 渲染，经本模块句柄操作。
 
-import { GanttGrid, GanttScheduler, type GanttResource, type GanttTask } from '@infinitable/gantt'
+import {
+  GanttGrid,
+  GanttScheduler,
+  type GanttDragPreview,
+  type GanttGridFrame,
+  type GanttGridFrameRow,
+  type GanttResource,
+  type GanttTask,
+  type GanttTaskStyleContext,
+  type GanttViewMode,
+  type TaskChange,
+} from '@infinitable/gantt'
 
 import { resolveDpr } from '../mount'
+
+export type { GanttViewMode }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
@@ -19,19 +32,17 @@ const DEFAULT_SPAN_MS = (GANTT_VIEW_BEFORE_DAYS + GANTT_VIEW_AFTER_DAYS) * DAY_M
 
 export const GANTT_PROJECT_NAME = '滨江智造园一期改造'
 
-const HEADER_HEIGHT = 44
-/** 单个任务行高 = 单 lane 自然行高（2 * ROW_PADDING_Y + LANE_HEIGHT），左右文字与任务条同心 */
-const TASK_ROW_HEIGHT = 24
-const MIN_PHASE_ROW_HEIGHT = 26
-const MAX_PHASE_ROW_HEIGHT = 60
-const PROJECT_ROW_EXTRA = 4
-const MIN_RESOURCE_ROW_HEIGHT = 52
-const MAX_RESOURCE_ROW_HEIGHT = 72
+/** 黄金舒适行高节奏：表头 48 / 项目 40 / 阶段 38 / 任务与资源单泳道 48 */
+const HEADER_HEIGHT = 48
+const PROJECT_ROW_HEIGHT = 40
+const PHASE_ROW_HEIGHT = 38
+const TASK_ROW_HEIGHT = 48
+const RESOURCE_ROW_MIN_HEIGHT = 48
 
-/** 与 GanttGrid laneHeight / rowPaddingY 对齐：单 lane 自然行高 = 2*2 + 20 = 24 */
-const LANE_HEIGHT = 20
+/** 与 48px 单泳道精确配平：10 + 28 + 10 = 48（内部 24px 任务条上下 12px 对称居中，多泳道 80/112 亦对称） */
+const LANE_HEIGHT = 28
 const LANE_GAP = 4
-const ROW_PADDING_Y = 2
+const ROW_PADDING_Y = 10
 
 export type GanttPhaseKey = 'design' | 'procure' | 'build' | 'commission'
 
@@ -39,53 +50,23 @@ interface PhaseDef {
   key: GanttPhaseKey
   label: string
   rowId: string
-  fill: string
-  progress: string
-  border: string
+  color: string
 }
 
 const PHASE_KEYS: readonly GanttPhaseKey[] = ['design', 'procure', 'build', 'commission']
 
 const PHASE_LIST: readonly PhaseDef[] = [
-  {
-    key: 'design',
-    label: '规划设计',
-    rowId: 'phase-design',
-    fill: '#2563eb',
-    progress: '#1d4ed8',
-    border: '#1e3a8a',
-  },
-  {
-    key: 'procure',
-    label: '采购制造',
-    rowId: 'phase-procure',
-    fill: '#7c3aed',
-    progress: '#5b21b6',
-    border: '#4c1d95',
-  },
-  {
-    key: 'build',
-    label: '现场施工',
-    rowId: 'phase-build',
-    fill: '#b45309',
-    progress: '#92400e',
-    border: '#78350f',
-  },
-  {
-    key: 'commission',
-    label: '联调验收',
-    rowId: 'phase-commission',
-    fill: '#0f766e',
-    progress: '#115e59',
-    border: '#134e4a',
-  },
+  { key: 'design', label: '规划设计', rowId: 'phase-design', color: '#3b82f6' },
+  { key: 'procure', label: '采购制造', rowId: 'phase-procure', color: '#6366f1' },
+  { key: 'build', label: '现场施工', rowId: 'phase-build', color: '#10b981' },
+  { key: 'commission', label: '联调验收', rowId: 'phase-commission', color: '#0ea5e9' },
 ]
 
 const PHASE_BY_KEY = new Map<GanttPhaseKey, PhaseDef>(PHASE_LIST.map((phase) => [phase.key, phase]))
 
 /** 工具栏图例（阶段 → 主色） */
 export const GANTT_PHASES: readonly { key: GanttPhaseKey; label: string; color: string }[] =
-  PHASE_LIST.map((phase) => ({ key: phase.key, label: phase.label, color: phase.fill }))
+  PHASE_LIST.map((phase) => ({ key: phase.key, label: phase.label, color: phase.color }))
 
 interface TaskSeed {
   id: string
@@ -100,7 +81,7 @@ interface TaskSeed {
   predecessors?: readonly string[]
 }
 
-/** 业务任务（day 偏移相对当前 UTC 日 0 点；真实排期由 GanttScheduler 持有与重算） */
+/** 业务任务（day 偏移相对当前 UTC 日 0 点；仅关键约束节点设硬 deadline） */
 const TASK_SEEDS: readonly TaskSeed[] = [
   // 规划设计
   {
@@ -110,7 +91,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: -5,
     end: -3,
     progress: 1,
-    deadline: -3,
     resourceIds: ['chen-min', 'total-station'],
   },
   {
@@ -120,7 +100,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: -3,
     end: 1,
     progress: 0.72,
-    deadline: 1,
     resourceIds: ['chen-min', 'lin-hao'],
     predecessors: ['survey'],
   },
@@ -141,7 +120,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: -1,
     end: 2,
     progress: 0.6,
-    deadline: 2,
     resourceIds: ['lin-hao'],
   },
   // 采购制造
@@ -152,7 +130,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: -5,
     end: -1,
     progress: 1,
-    deadline: -1,
     resourceIds: ['zhao-lin'],
   },
   {
@@ -162,7 +139,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: -1,
     end: 4,
     progress: 0.55,
-    deadline: 4,
     resourceIds: ['zhao-lin', 'cutter'],
     predecessors: ['bidding'],
   },
@@ -173,7 +149,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 2,
     end: 6,
     progress: 0.15,
-    deadline: 6,
     resourceIds: ['zhao-lin'],
     predecessors: ['bidding'],
   },
@@ -185,7 +160,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: -2,
     end: 2,
     progress: 0.85,
-    deadline: 2,
     resourceIds: ['wang-qiang', 'excavator'],
   },
   {
@@ -195,7 +169,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 1,
     end: 5,
     progress: 0.4,
-    deadline: 5,
     resourceIds: ['wang-qiang', 'excavator'],
   },
   {
@@ -205,7 +178,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 4,
     end: 8,
     progress: 0,
-    deadline: 8,
     resourceIds: ['wang-qiang', 'lin-hao', 'tower-crane'],
     predecessors: ['fabrication'],
   },
@@ -216,7 +188,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 8,
     end: 11,
     progress: 0,
-    deadline: 11,
     resourceIds: ['wang-qiang', 'tower-crane'],
     predecessors: ['steel'],
   },
@@ -227,7 +198,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 2,
     end: 7,
     progress: 0,
-    deadline: 7,
     resourceIds: ['zhou-ning'],
     predecessors: ['drawing'],
   },
@@ -238,7 +208,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 7,
     end: 11,
     progress: 0,
-    deadline: 11,
     resourceIds: ['sun-yue'],
     predecessors: ['mep'],
   },
@@ -250,7 +219,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 11,
     end: 13,
     progress: 0,
-    deadline: 13,
     resourceIds: ['zhou-ning'],
     predecessors: ['mep'],
   },
@@ -261,7 +229,6 @@ const TASK_SEEDS: readonly TaskSeed[] = [
     start: 13,
     end: 15,
     progress: 0,
-    deadline: 15,
     resourceIds: ['zhou-ning', 'chen-min'],
     predecessors: ['commissioning'],
   },
@@ -364,34 +331,25 @@ const PROJECT_ROWS: readonly ProjectRow[] = [
 ]
 
 type RowMeta =
-  | { kind: 'project'; title: string; color: string }
+  | { kind: 'project'; title: string }
   | { kind: 'phase'; title: string; color: string; phase: GanttPhaseKey }
-  | { kind: 'task'; title: string; color: string; taskId: string; milestone: boolean }
-  | {
-      kind: 'resource'
-      name: string
-      role: string
-      category: '人员' | '设备'
-      color: string
-    }
+  | { kind: 'task'; title: string; taskId: string; milestone: boolean }
+  | { kind: 'resource'; name: string; role: string; category: '人员' | '设备' }
 
 const ROW_META = new Map<string, RowMeta>()
-ROW_META.set('project', { kind: 'project', title: GANTT_PROJECT_NAME, color: '#334155' })
+ROW_META.set('project', { kind: 'project', title: GANTT_PROJECT_NAME })
 for (const phase of PHASE_LIST) {
   ROW_META.set(phase.rowId, {
     kind: 'phase',
     title: phase.label,
-    color: phase.fill,
+    color: phase.color,
     phase: phase.key,
   })
 }
 for (const seed of TASK_SEEDS) {
-  const phase = PHASE_BY_KEY.get(seed.phase)
-  if (!phase) continue
   ROW_META.set(`task-${seed.id}`, {
     kind: 'task',
     title: seed.label,
-    color: phase.fill,
     taskId: seed.id,
     milestone: seed.milestone === true,
   })
@@ -402,28 +360,12 @@ for (const seed of RESOURCE_SEEDS) {
     name: seed.name,
     role: seed.role,
     category: seed.category,
-    color: seed.category === '人员' ? '#3b82f6' : '#f59e0b',
   })
-}
-
-const GANTT_THEME = {
-  background: '#ffffff',
-  panel: '#f8fafc',
-  border: '#dbe2ea',
-  gridLine: '#eef2f6',
-  primary: '#2563eb',
-  selected: '#1d4ed8',
-  hover: '#0284c7',
-  today: '#ef4444',
-  todayBackground: 'rgba(239, 68, 68, 0.06)',
-  deadline: '#7c3aed',
-  preview: '#0284c7',
 }
 
 const CHEVRON_SVG =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
-export type GanttViewMode = 'project' | 'resource'
 export type GanttFeedbackTone = 'info' | 'success' | 'warn' | 'danger'
 
 export interface GanttFeedback {
@@ -469,74 +411,18 @@ export interface GanttDemo {
   dispose(): void
 }
 
-interface GanttRowLike {
-  id: string
-  label: string
-  parentId?: string
-  kind?: unknown
-  [key: string]: unknown
-}
-
-interface GanttFrameRowLike {
-  index: number
-  id: string
-  depth: number
-  row: GanttRowLike
-  expandable: boolean
-  expanded: boolean
-  height: number
-  y: number
-  visible: boolean
-  taskCount: number
-}
-
-interface GanttFrameLike {
-  view: GanttViewMode
-  revision: number
-  headerHeight: number
-  rows: readonly GanttFrameRowLike[]
-  timeline: { start: number; end: number }
-}
-
-interface DragConflictLike {
-  resourceId: string
-  policy: string
-}
-
-interface DragChangeLike {
-  taskId: string
-  before: GanttTask
-  after: GanttTask
-}
-
-interface ActiveDragPreview {
-  taskId: string
-  mode: 'move' | 'resize-start' | 'resize-end'
-  changes: readonly DragChangeLike[]
-  warnings: readonly DragConflictLike[]
-  blockedConflicts: readonly DragConflictLike[]
-  canCommit: boolean
-  message: string | null
-  error: string | null
-  target: TaskSpanLike | null
-}
-
 type TaskSpanLike = { start: number; end: number; milestone?: boolean }
-type BadgeTone = 'danger' | 'warning' | 'success'
-type GanttFrame = GanttFrameLike
-type GanttFrameRow = GanttFrameRowLike
+type TaskStatusVariant = 'danger' | 'milestone' | 'done' | 'progress' | 'pending'
 
 interface RowHandle {
   el: HTMLDivElement
   meta: RowMeta
-  sub?: HTMLElement
-  badge?: HTMLElement
-  progressFill?: HTMLElement
+  status?: HTMLElement
+  pct?: HTMLElement
   chevron?: HTMLButtonElement
   count?: HTMLElement
   y: number
   height: number
-  parity: number
   expanded: boolean | null
   hovered: boolean
   selected: boolean
@@ -546,19 +432,11 @@ interface RowHandle {
 interface PhaseStats {
   total: number
   progress: number
-  overdue: number
 }
 
 interface PlanStats {
   overall: PhaseStats
   phases: ReadonlyMap<GanttPhaseKey, PhaseStats>
-}
-
-interface RowMetrics {
-  task: number
-  phase: number
-  project: number
-  resource: number
 }
 
 function utcDayStart(time: number): number {
@@ -597,44 +475,9 @@ function isTaskOverdue(task: GanttTask, now: number): boolean {
   return now > task.deadline && clamp01(task.progress ?? 0) < 1
 }
 
-function hasTaskOverlap(tasks: readonly GanttTask[]): boolean {
-  if (tasks.length < 2) return false
-  const intervals = tasks
-    .map((task) => ({ start: task.start, end: task.end }))
-    .sort((left, right) => left.start - right.start)
-  const first = intervals[0]
-  if (!first) return false
-  let maxEnd = first.end
-  for (let i = 1; i < intervals.length; i++) {
-    const current = intervals[i]
-    if (!current) continue
-    if (current.start < maxEnd) return true
-    if (current.end > maxEnd) maxEnd = current.end
-  }
-  return false
-}
-
 function resolveLeftWidth(totalWidth: number): number {
-  if (totalWidth < 560) return Math.max(176, Math.round(totalWidth * 0.42))
-  return Math.min(300, Math.max(232, Math.round(totalWidth * 0.26)))
-}
-
-function resolveRowMetrics(viewportHeight: number): RowMetrics {
-  const body = Math.max(0, viewportHeight - HEADER_HEIGHT)
-  const taskRowsHeight = TASK_SEEDS.length * TASK_ROW_HEIGHT
-  const groupCount = PHASE_LIST.length + 1
-  const phaseRaw = Math.floor((body - taskRowsHeight - PROJECT_ROW_EXTRA) / groupCount)
-  const phase = Math.min(MAX_PHASE_ROW_HEIGHT, Math.max(MIN_PHASE_ROW_HEIGHT, phaseRaw))
-  const resource = Math.min(
-    MAX_RESOURCE_ROW_HEIGHT,
-    Math.max(MIN_RESOURCE_ROW_HEIGHT, Math.floor(body / RESOURCE_SEEDS.length)),
-  )
-  return {
-    task: TASK_ROW_HEIGHT,
-    phase,
-    project: phase + PROJECT_ROW_EXTRA,
-    resource,
-  }
+  if (totalWidth < 600) return Math.max(196, Math.round(totalWidth * 0.4))
+  return Math.min(300, Math.max(276, Math.round(totalWidth * 0.25)))
 }
 
 function createTasks(today: number): GanttTask[] {
@@ -670,18 +513,21 @@ function setText(element: HTMLElement, text: string): void {
   if (element.textContent !== text) element.textContent = text
 }
 
-function setBadge(badge: HTMLElement, text: string, tone?: BadgeTone): void {
-  setText(badge, text)
-  badge.classList.toggle('is-danger', tone === 'danger')
-  badge.classList.toggle('is-warning', tone === 'warning')
-  badge.classList.toggle('is-success', tone === 'success')
+function setTaskStatus(element: HTMLElement, text: string, variant: TaskStatusVariant): void {
+  setText(element, text)
+  if (element.dataset.status !== variant) element.dataset.status = variant
 }
 
 function resourceName(resourceId: string): string {
   return RESOURCE_NAME.get(resourceId) ?? resourceId
 }
 
-function describeDragPreview(preview: ActiveDragPreview): GanttFeedback {
+function formatSelectionFeedback(task: GanttTask): string {
+  const action = task.milestone === true ? '拖动调整日期' : '拖动调整工期'
+  return `已选「${task.label}」· ${action} · 按 Esc 取消`
+}
+
+function describeDragPreview(preview: GanttDragPreview): GanttFeedback {
   if (preview.error) {
     return { tone: 'danger', text: `无法改期：${preview.error} · Esc 取消` }
   }
@@ -731,7 +577,6 @@ export function mountGantt(root: HTMLElement): GanttDemo {
   let timelineWidth = Math.max(1, Math.floor(root.clientWidth) - leftWidth)
   let timelineHeight = Math.max(1, Math.floor(root.clientHeight))
   let pixelRatio = resolveDpr()
-  let rowMetrics = resolveRowMetrics(timelineHeight)
 
   const ctx = canvas.getContext('2d')
   if (!ctx) {
@@ -756,7 +601,7 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     width: timelineWidth,
     height: timelineHeight,
     headerHeight: HEADER_HEIGHT,
-    rowHeight: LANE_HEIGHT,
+    rowHeight: PHASE_ROW_HEIGHT,
     laneHeight: LANE_HEIGHT,
     laneGap: LANE_GAP,
     rowPaddingY: ROW_PADDING_Y,
@@ -767,25 +612,20 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     },
     eventTarget: canvas,
     keyTarget: window,
-    theme: GANTT_THEME,
-    measureLeftRow: (item: GanttFrameRowLike) => {
+    measureLeftRow: (item: GanttGridFrameRow) => {
       const kind = item.row.kind
-      if (kind === 'resource') return rowMetrics.resource
-      if (kind === 'project') return rowMetrics.project
-      if (kind === 'phase') return rowMetrics.phase
-      return rowMetrics.task
+      if (kind === 'resource') return RESOURCE_ROW_MIN_HEIGHT
+      if (kind === 'project') return PROJECT_ROW_HEIGHT
+      if (kind === 'phase') return PHASE_ROW_HEIGHT
+      return TASK_ROW_HEIGHT
     },
-    taskStyle: (task: GanttTask, context: { state: string }) => {
-      if (context.state !== 'normal' || task.milestone === true) return null
+    taskStyle: (task: GanttTask, context: GanttTaskStyleContext) => {
+      if (task.milestone === true || context.state === 'ghost' || context.state === 'preview') {
+        return null
+      }
       const phaseKey = TASK_PHASE.get(task.id)
       const phase = phaseKey ? PHASE_BY_KEY.get(phaseKey) : undefined
-      if (!phase) return null
-      return {
-        fill: phase.fill,
-        progressFill: phase.progress,
-        textColor: '#ffffff',
-        borderColor: phase.border,
-      }
+      return phase ? { fill: phase.color } : null
     },
   })
 
@@ -803,6 +643,7 @@ export function mountGantt(root: HTMLElement): GanttDemo {
   let dragMoved = false
   let activeDragTaskId: string | null = null
   let escapeCancel = false
+  let leftHoveredTaskId: string | null = null
 
   let statsRevision = -1
   let statsCache: PlanStats | null = null
@@ -828,32 +669,27 @@ export function mountGantt(root: HTMLElement): GanttDemo {
 
   function getStats(): PlanStats {
     if (statsCache && statsRevision === scheduler.revision) return statsCache
-    type Bucket = { total: number; weighted: number; weight: number; overdue: number }
+    type Bucket = { total: number; weighted: number; weight: number }
     const buckets = new Map<GanttPhaseKey, Bucket>()
     let total = 0
     let weighted = 0
     let weight = 0
-    let overdue = 0
-    const now = Date.now()
     for (const task of scheduler.getTasks()) {
       const phase = TASK_PHASE.get(task.id)
       if (!phase) continue
       const progress = clamp01(task.progress ?? 0)
       const taskWeight = task.milestone === true ? 0 : Math.max(0, task.end - task.start)
-      const overdueTask = isTaskOverdue(task, now)
       total++
       weighted += progress * taskWeight
       weight += taskWeight
-      if (overdueTask) overdue++
       let bucket = buckets.get(phase)
       if (!bucket) {
-        bucket = { total: 0, weighted: 0, weight: 0, overdue: 0 }
+        bucket = { total: 0, weighted: 0, weight: 0 }
         buckets.set(phase, bucket)
       }
       bucket.total++
       bucket.weighted += progress * taskWeight
       bucket.weight += taskWeight
-      if (overdueTask) bucket.overdue++
     }
     const phases = new Map<GanttPhaseKey, PhaseStats>()
     for (const phase of PHASE_KEYS) {
@@ -861,13 +697,12 @@ export function mountGantt(root: HTMLElement): GanttDemo {
       if (!bucket) continue
       phases.set(phase, {
         total: bucket.total,
-        overdue: bucket.overdue,
         progress: bucket.weight > 0 ? bucket.weighted / bucket.weight : 0,
       })
     }
     statsRevision = scheduler.revision
     statsCache = {
-      overall: { total, overdue, progress: weight > 0 ? weighted / weight : 0 },
+      overall: { total, progress: weight > 0 ? weighted / weight : 0 },
       phases,
     }
     return statsCache
@@ -883,44 +718,28 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     }
   }
 
-  function createRowHandle(item: GanttFrameRow, meta: RowMeta): RowHandle {
+  function createRowHandle(item: GanttGridFrameRow, meta: RowMeta): RowHandle {
     const el = makeElement('div', 'gantt-row')
     el.dataset.rowId = item.id
     el.dataset.kind = meta.kind
     el.dataset.depth = String(item.depth)
     el.title = meta.kind === 'resource' ? `${meta.name} · ${meta.role}` : meta.title
 
-    const accent = makeElement('span', 'gantt-row-accent')
-    accent.style.backgroundColor = meta.color
-    el.append(accent)
-
-    const info = makeElement('span', 'gantt-row-info')
-    const title = makeElement(
-      'span',
-      'gantt-row-title',
-      meta.kind === 'resource' ? meta.name : meta.title,
-    )
-    info.append(title)
-
     if (meta.kind === 'resource') {
-      const sub = makeElement('span', 'gantt-row-sub', meta.role)
-      info.append(sub)
       const avatar = makeElement('span', 'gantt-row-avatar', meta.name.slice(0, 1))
       if (meta.category === '设备') avatar.classList.add('is-equipment')
-      const side = makeElement('span', 'gantt-row-side')
-      const tag = makeElement('span', 'gantt-row-tag', meta.category)
-      if (meta.category === '设备') tag.classList.add('is-equipment')
+      const info = makeElement('span', 'gantt-row-info')
+      const title = makeElement('span', 'gantt-row-title', meta.name)
+      const sub = makeElement('span', 'gantt-row-sub', meta.role)
+      info.append(title, sub)
       const count = makeElement('span', 'gantt-row-count')
-      side.append(tag, count)
-      el.append(avatar, info, side)
+      el.append(avatar, info, count)
       return {
         el,
         meta,
-        sub,
         count,
         y: Number.NaN,
         height: -1,
-        parity: -1,
         expanded: null,
         hovered: false,
         selected: false,
@@ -928,16 +747,16 @@ export function mountGantt(root: HTMLElement): GanttDemo {
       }
     }
 
-    const badge = makeElement('span', 'gantt-row-badge')
     if (meta.kind === 'task') {
-      el.append(info, badge)
+      const title = makeElement('span', 'gantt-row-title', meta.title)
+      const status = makeElement('span', 'gantt-row-status')
+      el.append(title, status)
       return {
         el,
         meta,
-        badge,
+        status,
         y: Number.NaN,
         height: -1,
-        parity: -1,
         expanded: null,
         hovered: false,
         selected: false,
@@ -950,21 +769,22 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     chevron.dataset.action = 'toggle'
     chevron.tabIndex = item.visible ? 0 : -1
     chevron.innerHTML = CHEVRON_SVG
-    const progress = makeElement('span', 'gantt-row-progress')
-    const progressFill = makeElement('i', '')
-    progressFill.style.backgroundColor = meta.kind === 'project' ? '#2563eb' : meta.color
-    progress.appendChild(progressFill)
-    info.appendChild(progress)
-    el.append(chevron, info, badge)
+    const title = makeElement('span', 'gantt-row-title', meta.title)
+    const pct = makeElement('span', 'gantt-row-pct')
+    if (meta.kind === 'phase') {
+      const dot = makeElement('span', 'gantt-row-dot')
+      dot.style.backgroundColor = meta.color
+      el.append(chevron, dot, title, pct)
+    } else {
+      el.append(chevron, title, pct)
+    }
     return {
       el,
       meta,
-      badge,
-      progressFill,
+      pct,
       chevron,
       y: Number.NaN,
       height: -1,
-      parity: -1,
       expanded: null,
       hovered: false,
       selected: false,
@@ -975,7 +795,7 @@ export function mountGantt(root: HTMLElement): GanttDemo {
   function syncExpanded(
     handle: RowHandle,
     chevron: HTMLButtonElement,
-    item: GanttFrameRow,
+    item: GanttGridFrameRow,
     title: string,
   ): void {
     const expanded = item.expanded
@@ -988,54 +808,40 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     chevron.title = expanded ? `收起${title}` : `展开${title}`
   }
 
-  function updateRowContent(handle: RowHandle, item: GanttFrameRow): void {
-    const { meta, badge, progressFill, chevron, count } = handle
+  function updateRowContent(handle: RowHandle, item: GanttGridFrameRow): void {
+    const { meta, status, pct, chevron, count } = handle
     if (meta.kind === 'resource') {
-      const overlap = hasTaskOverlap(grid.getRowTasks(item.id))
-      if (count) {
-        setText(count, overlap ? `${item.taskCount} 项 · 并行` : `${item.taskCount} 项`)
-        count.classList.toggle('is-overlap', overlap)
-      }
+      if (count) setText(count, `${meta.category} · ${item.taskCount}项`)
       return
     }
     if (meta.kind === 'project') {
       const overall = getStats().overall
-      const pct = Math.round(overall.progress * 100)
-      if (badge) setBadge(badge, `${pct}%`)
-      if (progressFill) progressFill.style.width = `${pct}%`
+      if (pct) setText(pct, `${Math.round(overall.progress * 100)}%`)
       if (chevron) syncExpanded(handle, chevron, item, meta.title)
       return
     }
     if (meta.kind === 'phase') {
       const stats = getStats().phases.get(meta.phase)
-      const pct = Math.round((stats?.progress ?? 0) * 100)
-      if (badge) setBadge(badge, `${pct}%`)
-      if (progressFill) progressFill.style.width = `${pct}%`
+      if (pct) setText(pct, `${Math.round((stats?.progress ?? 0) * 100)}%`)
       if (chevron) syncExpanded(handle, chevron, item, meta.title)
       return
     }
     const task = grid.getTask(meta.taskId)
-    if (!task) return
-    const pct = Math.round(clamp01(task.progress ?? 0) * 100)
+    if (!task || !status) return
+    const progressPct = Math.round(clamp01(task.progress ?? 0) * 100)
     const overdue = isTaskOverdue(task, Date.now())
     const milestone = meta.milestone || task.milestone === true
-    let badgeText: string
-    let badgeTone: BadgeTone | undefined
     if (overdue) {
-      badgeText = '延期'
-      badgeTone = 'danger'
+      setTaskStatus(status, '延期', 'danger')
     } else if (milestone) {
-      badgeText = '里程碑'
-      badgeTone = 'warning'
-    } else if (pct >= 100) {
-      badgeText = '已完成'
-      badgeTone = 'success'
-    } else if (pct > 0) {
-      badgeText = `${pct}%`
+      setTaskStatus(status, '◆ 里程碑', 'milestone')
+    } else if (progressPct >= 100) {
+      setTaskStatus(status, '已完成', 'done')
+    } else if (progressPct > 0) {
+      setTaskStatus(status, `${progressPct}%`, 'progress')
     } else {
-      badgeText = '待开始'
+      setTaskStatus(status, '待开始', 'pending')
     }
-    if (badge) setBadge(badge, badgeText, badgeTone)
   }
 
   function rowIdsForTask(task: GanttTask): string[] {
@@ -1080,7 +886,7 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     }
   }
 
-  function onFrame(frame: GanttFrame): void {
+  function onFrame(frame: GanttGridFrame): void {
     if (disposed) return
     if (frame.headerHeight !== lastHeaderHeight) {
       lastHeaderHeight = frame.headerHeight
@@ -1114,11 +920,6 @@ export function mountGantt(root: HTMLElement): GanttDemo {
         handle.height = item.height
         handle.el.style.height = `${item.height}px`
       }
-      const parity = item.index % 2
-      if (handle.parity !== parity) {
-        handle.parity = parity
-        handle.el.dataset.parity = parity === 0 ? 'even' : 'odd'
-      }
       if (handle.chevron) {
         const tabIndex = item.visible ? 0 : -1
         if (handle.chevron.tabIndex !== tabIndex) handle.chevron.tabIndex = tabIndex
@@ -1148,13 +949,12 @@ export function mountGantt(root: HTMLElement): GanttDemo {
   function onSelection(taskId: string | null): void {
     if (disposed) return
     refreshSelectionDecoration()
-    if (!taskId) {
-      updateState({ selection: null })
-      return
-    }
-    const task = grid.getTask(taskId)
+    const task = taskId ? grid.getTask(taskId) : undefined
     if (!task) {
-      updateState({ selection: null })
+      updateState({
+        selection: null,
+        feedback: { tone: 'info', text: GANTT_HINT },
+      })
       return
     }
     const related = grid.getRelatedTaskIds()
@@ -1163,6 +963,10 @@ export function mountGantt(root: HTMLElement): GanttDemo {
         label: task.label,
         upstream: related.upstream.length,
         downstream: related.downstream.length,
+      },
+      feedback: {
+        tone: 'info',
+        text: formatSelectionFeedback(task),
       },
     })
   }
@@ -1179,7 +983,7 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     applyHoverDecoration()
   }
 
-  function onDragPreview(preview: ActiveDragPreview | null): void {
+  function onDragPreview(preview: GanttDragPreview | null): void {
     if (disposed) return
     if (preview) {
       dragActive = true
@@ -1206,7 +1010,7 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     }
   }
 
-  function onCommit(changes: readonly { taskId: string; after: GanttTask }[]): void {
+  function onCommit(changes: readonly TaskChange[]): void {
     if (disposed) return
     const primary = changes.find((change) => change.taskId === activeDragTaskId) ?? changes[0]
     activeDragTaskId = null
@@ -1270,7 +1074,11 @@ export function mountGantt(root: HTMLElement): GanttDemo {
   const onSideClick = (event: MouseEvent): void => {
     if (disposed || !(event.target instanceof Element)) return
     const rowEl = event.target.closest<HTMLElement>('[data-row-id]')
-    if (!rowEl || !sideBody.contains(rowEl)) return
+    if (!rowEl || !sideBody.contains(rowEl)) {
+      if (grid.selectedTaskId !== null) grid.selectTask(null)
+      else setFeedback('info', GANTT_HINT)
+      return
+    }
     const rowId = rowEl.dataset.rowId
     if (!rowId) return
     if (event.target.closest('[data-action="toggle"]')) {
@@ -1283,6 +1091,36 @@ export function mountGantt(root: HTMLElement): GanttDemo {
       return
     }
     grid.selectTask(grid.selectedTaskId === first.id ? null : first.id)
+  }
+
+  const onCanvasPointerDown = (event: PointerEvent): void => {
+    if (disposed || event.button !== 0) return
+    const rect = canvas.getBoundingClientRect()
+    if (event.clientY - rect.top < grid.headerHeight) return
+    const selectedId = grid.selectedTaskId
+    if (!selectedId) {
+      setFeedback('info', GANTT_HINT)
+      return
+    }
+    const task = grid.getTask(selectedId)
+    if (task) setFeedback('info', formatSelectionFeedback(task))
+  }
+
+  const onSidePointerMove = (event: PointerEvent): void => {
+    if (disposed || !(event.target instanceof Element)) return
+    const rowEl = event.target.closest<HTMLElement>('[data-row-id]')
+    const rowId = rowEl && sideBody.contains(rowEl) ? rowEl.dataset.rowId : undefined
+    const meta = rowId ? ROW_META.get(rowId) : undefined
+    const nextTaskId = meta?.kind === 'task' ? meta.taskId : null
+    if (nextTaskId === leftHoveredTaskId) return
+    leftHoveredTaskId = nextTaskId
+    grid.setHoveredTask(nextTaskId)
+  }
+
+  const onSidePointerLeave = (): void => {
+    if (disposed || leftHoveredTaskId === null) return
+    leftHoveredTaskId = null
+    grid.setHoveredTask(null)
   }
 
   const onSideWheel = (event: WheelEvent): void => {
@@ -1301,11 +1139,19 @@ export function mountGantt(root: HTMLElement): GanttDemo {
   }
 
   const onKeyDownCapture = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && grid.getDragPreview() !== null) escapeCancel = true
+    if (event.key !== 'Escape') return
+    if (grid.getDragPreview() !== null) {
+      escapeCancel = true
+    } else if (grid.selectedTaskId !== null) {
+      grid.selectTask(null)
+    }
   }
 
   sideBody.addEventListener('click', onSideClick)
+  sideBody.addEventListener('pointermove', onSidePointerMove)
+  sideBody.addEventListener('pointerleave', onSidePointerLeave)
   sidePane.addEventListener('wheel', onSideWheel, { passive: false })
+  canvas.addEventListener('pointerdown', onCanvasPointerDown)
   window.addEventListener('keydown', onKeyDownCapture, true)
 
   const unsubscribers = [
@@ -1334,7 +1180,6 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     timelineWidth = nextWidth
     timelineHeight = nextHeight
     pixelRatio = nextDpr
-    rowMetrics = resolveRowMetrics(timelineHeight)
     resizeCanvas()
     if (grid.width !== timelineWidth || grid.height !== timelineHeight) {
       grid.setViewportSize({ width: timelineWidth, height: timelineHeight })
@@ -1368,7 +1213,10 @@ export function mountGantt(root: HTMLElement): GanttDemo {
     window.removeEventListener('resize', applySize)
     window.removeEventListener('keydown', onKeyDownCapture, true)
     sideBody.removeEventListener('click', onSideClick)
+    sideBody.removeEventListener('pointermove', onSidePointerMove)
+    sideBody.removeEventListener('pointerleave', onSidePointerLeave)
     sidePane.removeEventListener('wheel', onSideWheel)
+    canvas.removeEventListener('pointerdown', onCanvasPointerDown)
     for (const unsubscribe of unsubscribers) unsubscribe()
     unsubscribers.length = 0
     grid.destroy()

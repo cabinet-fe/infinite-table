@@ -30,10 +30,10 @@ import {
 } from '../../sections/gantt'
 
 const FEEDBACK_TONE: Record<GanttFeedbackTone, { dot: string; text: string }> = {
-  info: { dot: 'bg-primary', text: 'text-foreground' },
-  success: { dot: 'bg-emerald-600', text: 'text-emerald-700' },
-  warn: { dot: 'bg-amber-600', text: 'text-amber-700' },
-  danger: { dot: 'bg-destructive', text: 'text-destructive' },
+  info: { dot: 'bg-blue-500', text: 'text-muted-foreground' },
+  success: { dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  warn: { dot: 'bg-amber-500', text: 'text-amber-700' },
+  danger: { dot: 'bg-red-500', text: 'text-red-600' },
 }
 
 const VIEW_OPTIONS: readonly { value: GanttUiState['view']; label: string; icon: LucideIcon }[] = [
@@ -110,7 +110,7 @@ export function GanttPage() {
               >
                 <span
                   aria-hidden
-                  className="size-2 rounded-full"
+                  className="size-1.5 rounded-full"
                   style={{ backgroundColor: phase.color }}
                 />
                 {phase.label}

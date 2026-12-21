@@ -37,6 +37,8 @@ export interface GanttSchedulerData {
   readonly successors: ReadonlyMap<string, readonly string[]>
   /** 所有任务都满足 (projectId ?? id) === id，可复用自动扁平项目视图 */
   readonly flatProject: boolean
+  /** 全局工作日历（供画布绘制非工作日底纹） */
+  readonly calendars: readonly WorkingCalendar[]
 }
 
 const schedulerData = new WeakMap<GanttScheduler, GanttSchedulerData>()
@@ -323,6 +325,7 @@ export class GanttScheduler {
       taskIndex,
       successors: this.#successors,
       flatProject,
+      calendars: this.#globalCalendars,
     })
   }
 

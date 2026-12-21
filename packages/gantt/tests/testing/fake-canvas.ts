@@ -5,6 +5,7 @@ export interface FakeTextCall {
   x: number
   y: number
   fillStyle: string
+  font: string
   maxWidth?: number
 }
 
@@ -21,6 +22,7 @@ export interface FakeFillCall {
   fillStyle: string
   /** 最近一次 moveTo 的纵坐标，用于区分不同行的填充 */
   moveToY: number | null
+  globalAlpha: number
 }
 
 export interface FakeCanvas {
@@ -158,7 +160,11 @@ export function createFakeCanvas(): FakeCanvas {
     },
     fill() {
       fills.push(state.fillStyle)
-      fillCalls.push({ fillStyle: state.fillStyle, moveToY: lastMoveToY })
+      fillCalls.push({
+        fillStyle: state.fillStyle,
+        moveToY: lastMoveToY,
+        globalAlpha: state.globalAlpha,
+      })
       ops.push(`fill:${state.fillStyle}`)
     },
     stroke() {
@@ -180,6 +186,7 @@ export function createFakeCanvas(): FakeCanvas {
         x,
         y,
         fillStyle: state.fillStyle,
+        font: state.font,
         maxWidth,
       })
       ops.push(`fillText:${String(text)}`)
@@ -201,6 +208,7 @@ type Listener = (event: Event) => void
 /** 可统计监听器数量的 EventTarget 替身，供生命周期与事件绑定测试 */
 export class FakeEventTarget {
   private readonly listeners = new Map<string, Set<Listener>>()
+  readonly style: { cursor: string } = { cursor: '' }
 
   addEventListener(type: string, listener: EventListenerOrEventListenerObject | null): void {
     if (!listener) return

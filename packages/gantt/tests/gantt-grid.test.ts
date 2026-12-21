@@ -10,7 +10,9 @@ import {
   type GanttTask,
   type GanttTaskBarPaintInfo,
   type GanttTaskStyle,
+  type GanttTheme,
 } from '../src/index'
+import { isLightColor, mixColor, withAlpha } from '../src/theme'
 import { createFakeCanvas, FakeEventTarget } from './testing/fake-canvas'
 
 const MINUTE = 60 * 1000
@@ -1333,6 +1335,343 @@ describe('GanttGrid 依赖连线与进度裁剪回归', () => {
     expect(middle.grid.getFrame().stats.renderedTasks).toBe(1)
     expect(segmented.grid.getFrame().stats.renderedTasks).toBe(1)
   })
+
+  it('默认依赖线绘制在任务条下层，选中高亮依赖线提至任务条上层且保留原语义色', () => {
+    const canvas = createFakeCanvas()
+    const scheduler = new GanttScheduler({
+      tasks: [
+        makeTask('A', utc(1), utc(2), { projectId: 'p1', label: '前置' }),
+        makeTask('B', utc(3), utc(4), { projectId: 'p2', label: '后继', predecessors: ['A'] }),
+        makeTask('C', utc(4), utc(5), { projectId: 'p2', label: '无关' }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [
+        { id: 'p1', label: 'p1' },
+        { id: 'p2', label: 'p2' },
+      ],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 120,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(6) },
+      now: () => utc(1),
+    })
+
+    const depStroke = canvas.ops.indexOf(`stroke:${defaultGanttTheme.dependency}`)
+    const barFill = canvas.ops.indexOf(`fill:${defaultGanttTheme.primary}`)
+    expect(depStroke).toBeGreaterThanOrEqual(0)
+    expect(barFill).toBeGreaterThan(depStroke)
+    expect(canvas.ops).toContain('quadraticCurveTo')
+    expect(grid.getFrame().stats.dependencyCount).toBe(1)
+
+    canvas.ops.length = 0
+    canvas.fills.length = 0
+    grid.selectTask('A')
+    const highlightStroke = canvas.ops.indexOf(`stroke:${defaultGanttTheme.highlight}`)
+    const selectedBarFill = canvas.ops.indexOf(`fill:${defaultGanttTheme.primary}`)
+    expect(highlightStroke).toBeGreaterThanOrEqual(0)
+    expect(highlightStroke).toBeGreaterThan(selectedBarFill)
+    expect(canvas.fills).toContain(defaultGanttTheme.highlight)
+    expect(canvas.ops).toContain('arc')
+  })
+})
+
+describe('GanttGrid 默认视觉引擎：主题派生、双层表头、周末底纹、汇总条、外置标签与光标', () => {
+  it('单品牌色自动派生和谐主题且画布统一使用 theme.fontFamily', () => {
+    const emerald = createGanttTheme({ primary: '#10b981' })
+    expect(emerald.primary).toBe('#10b981')
+    expect(emerald.highlight).toBe('#10b981')
+    expect(emerald.selected).not.toBe(defaultGanttTheme.selected)
+    expect(emerald.primarySoft).not.toBe(defaultGanttTheme.primarySoft)
+    expect(emerald.dependency).toBe(defaultGanttTheme.dependency)
+    expect(emerald.weekendBackground).toBe(defaultGanttTheme.weekendBackground)
+    expect(emerald.fontFamily).toBe(defaultGanttTheme.fontFamily)
+
+    const canvas = createFakeCanvas()
+    const customFont = '"Inter", "PingFang SC", sans-serif'
+    const grid = new GanttGrid({
+      scheduler: new GanttScheduler({
+        tasks: [
+          makeTask('t1', utc(1), utc(4), { projectId: 'p1', label: '需求评审', progress: 0.5 }),
+        ],
+      }),
+      rows: [{ id: 'p1', label: '项目' }],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 100,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(12) },
+      now: () => utc(2),
+      theme: { primary: '#10b981', fontFamily: customFont },
+    })
+    expect(canvas.texts.length).toBeGreaterThan(0)
+    expect(canvas.texts.every((call) => call.font.includes(customFont))).toBe(true)
+    grid.destroy()
+  })
+
+  it('严格父子双层表头随缩放切换，上层 sticky 贴左且今日胶囊不与下层日期重叠', () => {
+    const canvas = createFakeCanvas()
+    const scheduler = new GanttScheduler({
+      tasks: [makeTask('t1', utc(5), utc(10), { projectId: 'p1', label: '开发' })],
+    })
+    // 日级视图：2026-01-01 ~ 2026-01-16（约 53px/天）
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 100,
+      headerHeight: 44,
+      viewRange: { start: utc(1) + 12 * HOUR, end: utc(16) + 12 * HOUR },
+      now: () => utc(5),
+    })
+    const headerTexts = canvas.texts.filter((call) => call.y < 44)
+    expect(headerTexts.some((call) => call.text === '2026年1月')).toBe(true)
+    const todayText = headerTexts.find((call) => call.text === '今天')!
+    expect(todayText).toBeDefined()
+    // 上层在 header 上半区，下层今日胶囊在下半区，绝不上下重叠
+    const monthText = headerTexts.find((call) => call.text === '2026年1月')!
+    expect(monthText.y).toBeLessThan(22)
+    expect(todayText.y).toBeGreaterThan(22)
+    // 今天（1月5日）普通日期标签被胶囊替换，不重复绘制
+    expect(headerTexts.some((call) => call.text.startsWith('5 ') || call.text === '5')).toBe(false)
+
+    // 缩放到月级视图（全年 365 天 -> ~2.2px/天）：上层 YYYY年，下层 M月
+    canvas.texts.length = 0
+    grid.setTimeRange(Date.UTC(2026, 0, 1), Date.UTC(2027, 0, 1))
+    const monthScaleTexts = canvas.texts.filter((call) => call.y < 44)
+    expect(monthScaleTexts.some((call) => call.text === '2026年')).toBe(true)
+    expect(monthScaleTexts.some((call) => call.text === '6月')).toBe(true)
+
+    // 缩放到小时级视图（2 天 800px -> 400px/天）：上层 M月D日 周X，下层 HH:00
+    canvas.texts.length = 0
+    grid.setTimeRange(utc(5), utc(7))
+    const hourScaleTexts = canvas.texts.filter((call) => call.y < 44)
+    expect(hourScaleTexts.some((call) => call.text.includes('1月5日'))).toBe(true)
+    expect(hourScaleTexts.some((call) => call.text === '12:00')).toBe(true)
+    grid.destroy()
+  })
+
+  it('周末与自定义工作日历非工作日绘制淡底纹，且去掉交替斑马纹', () => {
+    const canvas = createFakeCanvas()
+    // 2026-01-01 为周四，2026-01-03 周六、2026-01-04 周日
+    const scheduler = new GanttScheduler({
+      tasks: [makeTask('t1', utc(1), utc(6), { projectId: 'p1', label: '任务' })],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [
+        { id: 'p1', label: '行一' },
+        { id: 'p2', label: '行二' },
+      ],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 100,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(9) },
+      now: () => utc(2),
+    })
+    const weekendBodyRects = canvas.rects.filter(
+      (rect) => rect.fillStyle === defaultGanttTheme.weekendBackground && rect.y >= 44,
+    )
+    expect(weekendBodyRects).toHaveLength(2)
+    // 主体行不再画 theme.panel 交替斑马纹
+    const bodyPanelRects = canvas.rects.filter(
+      (rect) => rect.fillStyle === defaultGanttTheme.panel && rect.y >= 44,
+    )
+    expect(bodyPanelRects).toHaveLength(0)
+    grid.destroy()
+
+    // 自定义日历：仅周日休息 + 周一 2026-01-05 放假
+    const calCanvas = createFakeCanvas()
+    const calScheduler = new GanttScheduler({
+      calendars: [
+        {
+          type: 'weekly',
+          workingDays: [1, 2, 3, 4, 5, 6],
+          shifts: [{ start: 0, end: DAY }],
+          holidays: ['2026-01-05'],
+        },
+      ],
+      tasks: [makeTask('t1', utc(1), utc(6), { projectId: 'p1', label: '任务' })],
+    })
+    const calGrid = new GanttGrid({
+      scheduler: calScheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: calCanvas.ctx,
+      width: 800,
+      height: 44 + 100,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(9) },
+      now: () => utc(2),
+    })
+    const customNonWorkRects = calCanvas.rects.filter(
+      (rect) => rect.fillStyle === defaultGanttTheme.weekendBackground && rect.y >= 44,
+    )
+    // 2026-01-04（周日，x=300）与 2026-01-05（节假日，x=400）
+    expect(customNonWorkRects.map((rect) => Math.round(rect.x))).toEqual([300, 400])
+    calGrid.destroy()
+  })
+
+  it('树形分组父行自动聚合后代绘制汇总括号条，不污染 taskCount 与命中', () => {
+    const canvas = createFakeCanvas()
+    const rows: GanttRow[] = [
+      { id: 'proj', label: '总项目' },
+      { id: 'stage1', label: '阶段一', parentId: 'proj' },
+      { id: 'stage2', label: '阶段二', parentId: 'proj' },
+    ]
+    const scheduler = new GanttScheduler({
+      tasks: [
+        makeTask('a', utc(2), utc(4), { projectId: 'stage1', label: '设计', progress: 1 }),
+        makeTask('b', utc(4), utc(8), { projectId: 'stage2', label: '研发', progress: 0.5 }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows,
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 140,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(11) },
+      now: () => utc(3),
+    })
+    const frame = grid.getFrame()
+    expect(frame.rows.find((row) => row.id === 'proj')!.taskCount).toBe(0)
+    expect(grid.getRowTasks('proj')).toEqual([])
+    // 加权进度 = (2*1 + 4*0.5) / 6 = 67%
+    expect(canvas.fills).toContain(defaultGanttTheme.summaryFill)
+    expect(canvas.rects.some((rect) => rect.fillStyle === defaultGanttTheme.summaryProgress)).toBe(
+      true,
+    )
+    expect(canvas.texts.some((call) => call.text === '67%')).toBe(true)
+    // 点击汇总行仍作为普通空白行命中，不伪造任务命中
+    expect(grid.hitTest(200, 56)).toMatchObject({ kind: 'row', rowId: 'proj' })
+    grid.destroy()
+  })
+
+  it('窄任务条自动将标签优雅外置在右侧，且自动避让同泳道紧邻任务', () => {
+    const canvas = createFakeCanvas()
+    const scheduler = new GanttScheduler({
+      tasks: [
+        // 30 天 900px -> 30px/天：t1 宽 24px（窄条，外置标签），右侧无紧邻任务
+        makeTask('t1', utc(2), utc(2) + 19 * HOUR, { projectId: 'p1', label: '上线评审' }),
+        // t2 宽 24px，右侧紧贴 t3，外置标签应被抑制避免压住 t3
+        makeTask('t2', utc(10), utc(10) + 19 * HOUR, { projectId: 'p1', label: '极短紧邻' }),
+        makeTask('t3', utc(11), utc(16), { projectId: 'p1', label: '后续主任务' }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: canvas.ctx,
+      width: 900,
+      height: 44 + 100,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(31) },
+      now: () => utc(1),
+    })
+    const t1EndX = grid.timeToX(utc(2) + 19 * HOUR)
+    const extLabel = canvas.texts.find((call) => call.text === '上线评审')
+    expect(extLabel).toBeDefined()
+    expect(extLabel!.x).toBeGreaterThan(t1EndX)
+    expect(canvas.texts.some((call) => call.text === '极短紧邻')).toBe(false)
+    expect(canvas.texts.some((call) => call.text === '后续主任务')).toBe(true)
+    grid.destroy()
+  })
+
+  it('悬停与交互自动同步光标样式（表头/条身/边缘/里程碑/拖拽/离开）', () => {
+    const target = new FakeEventTarget()
+    const canvas = createFakeCanvas()
+    const scheduler = new GanttScheduler({
+      tasks: [
+        makeTask('A', utc(1), utc(4), { projectId: 'p1', label: '开发' }),
+        makeTask('M', utc(6), utc(6), { projectId: 'p1', label: '发布', milestone: true }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 120,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(11) },
+      eventTarget: target.asEventTarget(),
+      now: () => utc(2),
+    })
+    // 80px/天：A 在 x=0..240，M 在 x=400，lane 中心 y=60
+    target.dispatch('pointermove', { offsetX: 100, offsetY: 16, pointerId: 1 })
+    expect(target.style.cursor).toBe('grab')
+
+    target.dispatch('pointermove', { offsetX: 120, offsetY: 60, pointerId: 1 })
+    expect(target.style.cursor).toBe('grab')
+
+    target.dispatch('pointermove', { offsetX: 238, offsetY: 60, pointerId: 1 })
+    expect(target.style.cursor).toBe('ew-resize')
+
+    target.dispatch('pointermove', { offsetX: 400, offsetY: 60, pointerId: 1 })
+    expect(target.style.cursor).toBe('pointer')
+
+    target.dispatch('pointermove', { offsetX: 700, offsetY: 60, pointerId: 1 })
+    expect(target.style.cursor).toBe('default')
+
+    target.dispatch('pointerdown', { offsetX: 120, offsetY: 60, button: 0, pointerId: 2 })
+    expect(target.style.cursor).toBe('grabbing')
+    target.dispatch('pointerup', { offsetX: 120, offsetY: 60, pointerId: 2 })
+    expect(target.style.cursor).toBe('grab')
+
+    target.dispatch('pointerleave')
+    expect(target.style.cursor).toBe('default')
+    grid.destroy()
+  })
+})
+
+describe('GanttGrid 默认任务条绘制回归', () => {
+  it('任务条内缩圆角且进度裁剪落在 lane 内，窄任务与分段不产生越界尺寸', () => {
+    const canvas = createFakeCanvas()
+    const scheduler = new GanttScheduler({
+      tasks: [
+        makeTask('narrow', utc(1), utc(1) + 2 * MINUTE, { projectId: 'p1', progress: 0.5 }),
+        makeTask('seg', utc(2), utc(5), {
+          projectId: 'p1',
+          progress: 0.6,
+          segments: [
+            { start: utc(2), end: utc(3) },
+            { start: utc(4), end: utc(5) },
+          ],
+        }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 120,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(11) },
+      now: () => utc(1),
+    })
+
+    const laneTop = 44 + 4
+    const laneHeight = 24
+    const progressRects = canvas.rects.filter(
+      (rect) => rect.fillStyle === defaultGanttTheme.selected,
+    )
+    expect(progressRects.length).toBeGreaterThan(0)
+    for (const rect of progressRects) {
+      expect(rect.width).toBeGreaterThanOrEqual(0)
+      expect(rect.height).toBeGreaterThanOrEqual(0)
+      expect(rect.y).toBeGreaterThanOrEqual(laneTop)
+      expect(rect.y + rect.height).toBeLessThanOrEqual(laneTop + laneHeight)
+    }
+    expect(canvas.rects.every((rect) => rect.width >= 0 && rect.height >= 0)).toBe(true)
+    expect(canvas.ops).toContain('quadraticCurveTo')
+    expect(grid.getFrame().stats.renderedTasks).toBe(2)
+  })
 })
 
 describe('GanttGrid 扁平自动派生行共享索引与快照隔离', () => {
@@ -2226,5 +2565,436 @@ describe('GanttGrid 分段命中与缺省项目行回归', () => {
     expect(grid.getRowTasks('a')).toEqual([])
     expect(grid.getRowTasks('p1').map((task) => task.id)).toEqual(['a'])
     expect(grid.getRowTasks('b').map((task) => task.id)).toEqual(['b'])
+  })
+})
+
+describe('GanttGrid 视觉精修与深色主题、增量汇总、Esc 光标回归', () => {
+  it('深色主题渲染不回退硬编码色，今日胶囊自动选对比字，非法 hex 安全回退，尊重显式 taskStyle.textColor', () => {
+    // 非法 hex 正则校验与安全回退
+    expect(mixColor('#12g', '#ffffff', 0.5)).toBe('#12g')
+    expect(mixColor('#12345z', '#000000', 0.5)).toBe('#12345z')
+    expect(withAlpha('#xyz123', 0.5)).toBe('#xyz123')
+    expect(isLightColor('#12345z')).toBe(false)
+
+    const darkTheme: GanttTheme = createGanttTheme({
+      background: '#0f172a',
+      panel: '#1e293b',
+      border: '#334155',
+      gridLine: '#1e293b',
+      text: '#f1f5f9',
+      mutedText: '#94a3b8',
+      subtleText: '#64748b',
+      primary: '#3b82f6',
+      onPrimary: '#ffffff',
+      selected: '#2563eb',
+      today: '#fde047', // 亮黄今日胶囊 -> 自动选暗色文字（#0f172a），而非白色
+      todayBackground: 'rgba(253, 224, 71, 0.08)',
+      weekendBackground: '#172033',
+      dependency: '#475569',
+    })
+
+    const canvas = createFakeCanvas()
+    const manyTasks: GanttTask[] = [
+      makeTask('a', utc(2), utc(6), { projectId: 'p1', label: '深色任务', progress: 0.5 }),
+      makeTask('custom', utc(2), utc(6), { projectId: 'p2', label: '自定义字色', progress: 0.5 }),
+    ]
+    // 额外构造密集行以验证密集胶囊不回退白色 rgba(255, 255, 255, 0.9)
+    for (let i = 0; i < 60; i++) {
+      manyTasks.push(
+        makeTask(`d${i}`, utc(1) + i * HOUR, utc(1) + (i + 2) * HOUR, { projectId: 'dense' }),
+      )
+    }
+
+    const scheduler = new GanttScheduler({ tasks: manyTasks })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [
+        { id: 'p1', label: '普通' },
+        { id: 'p2', label: '自定义' },
+        { id: 'dense', label: '密集' },
+        { id: 'p4', label: '滚动占位1' },
+        { id: 'p5', label: '滚动占位2' },
+        { id: 'p6', label: '滚动占位3' },
+      ],
+      ctx: canvas.ctx,
+      width: 600,
+      height: 44 + 120,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(10) },
+      now: () => utc(4),
+      detailLimit: 20,
+      theme: darkTheme,
+      taskStyle: (task) => (task.id === 'custom' ? { textColor: '#fef08a' } : undefined),
+    })
+
+    // 1. 不回退硬编码白底密集胶囊、暗色滚动滑块或浅色 #1f2329 文字
+    expect(canvas.fills).not.toContain('rgba(255, 255, 255, 0.9)')
+    expect(canvas.fills).not.toContain('rgba(15, 23, 42, 0.18)')
+    expect(canvas.fills).toContain(withAlpha(darkTheme.background, 0.9))
+    expect(canvas.fills).toContain(withAlpha(darkTheme.mutedText, 0.35))
+
+    // 2. 深色主题下未完成段文字必须为高对比亮色（非硬编码 #1f2329）
+    const darkTaskTexts = canvas.texts.filter((call) => call.text === '深色任务')
+    expect(darkTaskTexts.length).toBe(2)
+    expect(darkTaskTexts.every((call) => isLightColor(call.fillStyle))).toBe(true)
+
+    // 3. 显式 taskStyle.textColor 在两段均获尊重
+    const customTexts = canvas.texts.filter((call) => call.text === '自定义字色')
+    expect(customTexts.length).toBe(2)
+    expect(customTexts.every((call) => call.fillStyle === '#fef08a')).toBe(true)
+
+    // 4. 亮黄今日胶囊文字自动取暗色
+    const todayLabel = canvas.texts.find((call) => call.text === '今天')!
+    expect(todayLabel).toBeDefined()
+    expect(isLightColor(todayLabel.fillStyle)).toBe(false)
+
+    grid.destroy()
+  })
+
+  it('双色 clip 文字在 0 < progress < 1 严格分两段裁剪，hover 把手距边 3px 与 12px 文本内边距留白', () => {
+    const canvas = createFakeCanvas()
+    const scheduler = new GanttScheduler({
+      tasks: [
+        makeTask('t1', utc(2), utc(8), { projectId: 'p1', label: '施工图设计', progress: 0.6 }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 100,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(11) },
+      now: () => utc(5),
+    })
+
+    // 80px/天：t1 在 x=80..560（宽 480），进度 60% 位于 x=368
+    const labelCalls = canvas.texts.filter((call) => call.text === '施工图设计')
+    expect(labelCalls).toHaveLength(2)
+    // 首段在深主色进度区（亮字），次段在浅轨道未完成区（高对比暗字）
+    expect(isLightColor(labelCalls[0]!.fillStyle)).toBe(true)
+    expect(isLightColor(labelCalls[1]!.fillStyle)).toBe(false)
+    // 文本起点 padX = 12（80 + 12 = 92）
+    expect(labelCalls[0]!.x).toBeCloseTo(92, 3)
+    expect(labelCalls[1]!.x).toBeCloseTo(92, 3)
+    // 两段均有对应 rect + clip 裁切
+    expect(canvas.ops.some((op) => op.startsWith('rect:80,'))).toBe(true)
+    expect(canvas.ops.some((op) => op.startsWith('rect:368,'))).toBe(true)
+
+    // Hover 态左把手距边缘 3px（drawX + 3 = 83，宽 2px -> 右缘 85，距文字 92 有 7px 呼吸间距）
+    canvas.ops.length = 0
+    grid.setHoveredTask('t1')
+    expect(canvas.ops.some((op) => op.startsWith('moveTo:84,'))).toBe(true)
+    // 右把手在 drawX + drawWidth - 5 = 555（圆角半径 1 -> moveTo 556）
+    expect(canvas.ops.some((op) => op.startsWith('moveTo:556,'))).toBe(true)
+
+    // 今日 1px 垂直红线绘于任务条之下
+    const todayRectOpIndex = canvas.ops.findIndex((op) => op === 'fillRect')
+    const todayRect = canvas.rects.find(
+      (rect) =>
+        rect.fillStyle === defaultGanttTheme.today &&
+        rect.width === 1 &&
+        rect.height >= grid.getFrame().bodyHeight,
+    )
+    expect(todayRect).toBeDefined()
+    expect(todayRectOpIndex).toBeGreaterThanOrEqual(0)
+    // 在 ops 中验证最后一个网格后今日红线出现在任务条 fill 之前
+    canvas.ops.length = 0
+    grid.render()
+    let todayLineOpIdx = -1
+    let rectCursor = 0
+    const allRectsStart = canvas.rects.length
+    canvas.ops.length = 0
+    grid.render()
+    const freshRects = canvas.rects.slice(allRectsStart)
+    for (let i = 0; i < canvas.ops.length; i++) {
+      if (canvas.ops[i] === 'fillRect') {
+        const rect = freshRects[rectCursor++]
+        if (
+          rect &&
+          rect.fillStyle === defaultGanttTheme.today &&
+          rect.width === 1 &&
+          rect.height >= grid.getFrame().bodyHeight
+        ) {
+          todayLineOpIdx = i
+          break
+        }
+      }
+    }
+    const barFillIdx = canvas.ops.indexOf(`fill:${defaultGanttTheme.primary}`)
+    expect(todayLineOpIdx).toBeGreaterThanOrEqual(0)
+    expect(barFillIdx).toBeGreaterThan(todayLineOpIdx)
+
+    grid.destroy()
+  })
+
+  it('短条条内放不下完整标题且右侧有空白时优先完整外置，右侧被挡才回退条内截断', () => {
+    const canvas = createFakeCanvas()
+    // 80px/天：
+    // t1 宽 64px（0.8天），label '需求调研评审' 宽 6*7=42px -> 64 < 42 + 24 (66)，条内放不下完整标题；
+    // 右侧大片空白 -> 优先完整外置（不带省略号）！
+    // t2 宽 64px，右侧仅 16px 紧接 t3 -> 右侧放不下完整标题，但 64 >= 48 -> 回退条内截断！
+    const scheduler = new GanttScheduler({
+      tasks: [
+        makeTask('t1', utc(1), utc(1) + 19.2 * HOUR, { projectId: 'p1', label: '需求调研评审' }),
+        makeTask('t2', utc(6), utc(6) + 19.2 * HOUR, { projectId: 'p1', label: '机电管线安装' }),
+        makeTask('t3', utc(7), utc(10), { projectId: 'p1', label: '竣工验收' }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 100,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(11) },
+      now: () => utc(1),
+    })
+
+    const t1EndX = grid.timeToX(utc(1) + 19.2 * HOUR)
+    const t1Label = canvas.texts.find((call) => call.text === '需求调研评审')
+    expect(t1Label).toBeDefined()
+    expect(t1Label!.x).toBeCloseTo(t1EndX + 8, 2)
+    expect(t1Label!.fillStyle).toBe(defaultGanttTheme.text)
+
+    // t2 右侧被 t3 挡住，回退到条内截断（落在 t2 条内区间 x=400..464）
+    const t2StartX = grid.timeToX(utc(6))
+    const t2EndX = grid.timeToX(utc(6) + 19.2 * HOUR)
+    const t2InsideLabel = canvas.texts.find(
+      (call) => call.x >= t2StartX && call.x < t2EndX && call.text.includes('…'),
+    )
+    expect(t2InsideLabel).toBeDefined()
+    expect(canvas.texts.some((call) => call.text === '机电管线安装')).toBe(false)
+
+    grid.destroy()
+  })
+
+  it('汇总行支持折叠保持、空父行跳过、提交增量更新与选中态同步淡化', () => {
+    const canvas = createFakeCanvas()
+    const rows: GanttRow[] = [
+      { id: 'root', label: '总项目' },
+      { id: 'empty-parent', label: '空分组', parentId: 'root' },
+      { id: 'empty-leaf', label: '空子项', parentId: 'empty-parent' },
+      { id: 'phase', label: '核心阶段', parentId: 'root' },
+      { id: 'leaf1', label: '子任务一', parentId: 'phase' },
+      { id: 'leaf2', label: '子任务二', parentId: 'phase' },
+    ]
+    const scheduler = new GanttScheduler({
+      tasks: [
+        makeTask('a', utc(2), utc(4), { projectId: 'leaf1', label: 'A', progress: 1 }),
+        makeTask('b', utc(4), utc(8), { projectId: 'leaf2', label: 'B', progress: 0.5 }),
+      ],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows,
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 240,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(15) },
+      now: () => utc(3),
+    })
+
+    // 初始：root 与 phase 有汇总条（67%），empty-parent 无后代任务不画汇总条
+    const summaryFills = canvas.fillCalls.filter(
+      (call) => call.fillStyle === defaultGanttTheme.summaryFill,
+    )
+    expect(summaryFills).toHaveLength(2)
+    expect(canvas.texts.filter((call) => call.text === '67%')).toHaveLength(2)
+
+    // 折叠 phase：root 与 phase 的汇总条依然保留完整后代聚合
+    canvas.fillCalls.length = 0
+    canvas.texts.length = 0
+    expect(grid.setExpanded('phase', false)).toBe(true)
+    expect(
+      canvas.fillCalls.filter((call) => call.fillStyle === defaultGanttTheme.summaryFill),
+    ).toHaveLength(2)
+    expect(canvas.texts.filter((call) => call.text === '67%')).toHaveLength(2)
+
+    // 展开后拖拽 b 延长 +2 天并提交：增量重算同步更新 phase 与 root 汇总（(2*1 + 6*0.5)/8 = 62.5% -> 63%）
+    expect(grid.setExpanded('phase', true)).toBe(true)
+    canvas.texts.length = 0
+    grid.beginDrag({ taskId: 'b', mode: 'resize-end', originTime: utc(8) })
+    expect(grid.updateDrag(utc(10))?.canCommit).toBe(true)
+    expect(grid.endDrag(true).committed).toBe(true)
+    expect(canvas.texts.filter((call) => call.text === '63%')).toHaveLength(2)
+
+    // 选中态同步淡化汇总条（globalAlpha = 0.28）
+    canvas.fillCalls.length = 0
+    grid.selectTask('a')
+    const dimmedSummaries = canvas.fillCalls.filter(
+      (call) => call.fillStyle === defaultGanttTheme.summaryFill,
+    )
+    expect(dimmedSummaries).toHaveLength(2)
+    expect(dimmedSummaries.every((call) => Math.abs(call.globalAlpha - 0.28) < 1e-6)).toBe(true)
+
+    grid.destroy()
+  })
+
+  it('Esc 取消拖拽与表头平移时同步重置光标为当前 hover 态或 default', () => {
+    const target = new FakeEventTarget()
+    const keyTarget = new FakeEventTarget()
+    const scheduler = new GanttScheduler({
+      tasks: [makeTask('A', utc(1), utc(4), { projectId: 'p1', label: '开发' })],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: createFakeCanvas().ctx,
+      width: 800,
+      height: 44 + 120,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(11) },
+      eventTarget: target.asEventTarget(),
+      keyTarget: keyTarget.asEventTarget(),
+      now: () => utc(2),
+    })
+
+    // 拖拽任务条中途按 Esc：指针落在任务条内部 -> 光标由 grabbing 恢复为 grab
+    target.dispatch('pointerdown', { offsetX: 120, offsetY: 60, button: 0, pointerId: 1 })
+    expect(target.style.cursor).toBe('grabbing')
+    target.dispatch('pointermove', { offsetX: 180, offsetY: 60, pointerId: 1 })
+    expect(target.style.cursor).toBe('grabbing')
+    keyTarget.dispatch('keydown', { key: 'Escape' })
+    expect(grid.getDragPreview()).toBeNull()
+    expect(target.style.cursor).toBe('grab')
+
+    // 指针移到空白处拖拽中按 Esc -> 光标恢复 default
+    target.dispatch('pointerdown', { offsetX: 120, offsetY: 60, button: 0, pointerId: 2 })
+    target.dispatch('pointermove', { offsetX: 600, offsetY: 60, pointerId: 2 })
+    expect(target.style.cursor).toBe('grabbing')
+    keyTarget.dispatch('keydown', { key: 'Escape' })
+    expect(target.style.cursor).toBe('default')
+
+    // 表头平移中按 Esc -> 指针在表头内，光标由 grabbing 恢复 grab
+    target.dispatch('pointerdown', { offsetX: 200, offsetY: 16, button: 0, pointerId: 3 })
+    expect(target.style.cursor).toBe('grabbing')
+    keyTarget.dispatch('keydown', { key: 'Escape' })
+    expect(target.style.cursor).toBe('grab')
+
+    grid.destroy()
+  })
+
+  it('周 / 季 / 年表头缩放切换与上层 sticky 贴左显示正常', () => {
+    const canvas = createFakeCanvas()
+    const scheduler = new GanttScheduler({
+      tasks: [makeTask('t1', Date.UTC(2026, 2, 1), Date.UTC(2026, 5, 1), { projectId: 'p1' })],
+    })
+    const grid = new GanttGrid({
+      scheduler,
+      rows: [{ id: 'p1', label: 'p1' }],
+      ctx: canvas.ctx,
+      width: 800,
+      height: 44 + 100,
+      headerHeight: 44,
+      // 周级（80天 -> 10px/天，从月中开始测试上层 sticky 贴左 x=8）
+      viewRange: { start: Date.UTC(2026, 0, 10), end: Date.UTC(2026, 2, 31) },
+      now: () => Date.UTC(2026, 1, 1),
+    })
+
+    const weekTexts = canvas.texts.filter((call) => call.y < 44)
+    const janUpper = weekTexts.find((call) => call.text === '2026年1月' && call.y < 22)
+    expect(janUpper).toBeDefined()
+    // 1 月左边界在视口外（x < 0），sticky 贴左停在 x = 8
+    expect(janUpper!.x).toBeCloseTo(8, 3)
+    expect(weekTexts.some((call) => call.y > 22 && call.text.includes('/'))).toBe(true)
+
+    // 季级（3 年 -> ~0.73px/天，从 2026-04-15 起跨年）
+    canvas.texts.length = 0
+    grid.setTimeRange(Date.UTC(2026, 3, 15), Date.UTC(2029, 3, 15))
+    const quarterTexts = canvas.texts.filter((call) => call.y < 44)
+    const y2026Upper = quarterTexts.find((call) => call.text === '2026年' && call.y < 22)
+    expect(y2026Upper).toBeDefined()
+    expect(y2026Upper!.x).toBeCloseTo(8, 3)
+    expect(quarterTexts.some((call) => call.y > 22 && call.text === 'Q3')).toBe(true)
+
+    // 年级（8 年 -> ~0.27px/天，2026-06 起跨 2020-2029 与 2030-2039）
+    canvas.texts.length = 0
+    grid.setTimeRange(Date.UTC(2026, 5, 1), Date.UTC(2034, 5, 1))
+    const yearTexts = canvas.texts.filter((call) => call.y < 44)
+    const decadeUpper = yearTexts.find((call) => call.text === '2020–2029年' && call.y < 22)
+    expect(decadeUpper).toBeDefined()
+    expect(decadeUpper!.x).toBeCloseTo(8, 3)
+    expect(yearTexts.some((call) => call.y > 22 && call.text === '2028年')).toBe(true)
+
+    grid.destroy()
+  })
+
+  it('深树与宽父行汇总构建与增量提交线性不退化且边界收缩准确', () => {
+    // 1. 1500 层深树：非递归 O(N) 自底向上不爆栈，末叶提交只更新祖先链
+    const depth = 1500
+    const deepRows: GanttRow[] = Array.from({ length: depth }, (_, i) => ({
+      id: `n${i}`,
+      label: `层级${i}`,
+      ...(i > 0 ? { parentId: `n${i - 1}` } : {}),
+    }))
+    const deepScheduler = new GanttScheduler({
+      tasks: [makeTask('leaf', utc(2), utc(6), { projectId: `n${depth - 1}`, progress: 0.5 })],
+    })
+    const deepCanvas = createFakeCanvas()
+    const deepGrid = new GanttGrid({
+      scheduler: deepScheduler,
+      rows: deepRows,
+      ctx: deepCanvas.ctx,
+      width: 800,
+      height: 44 + 120,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(20) },
+      now: () => utc(3),
+    })
+    expect(deepCanvas.texts.some((call) => call.text === '50%')).toBe(true)
+    deepGrid.beginDrag({ taskId: 'leaf', mode: 'move', originTime: utc(2) })
+    expect(deepGrid.updateDrag(utc(4))?.canCommit).toBe(true)
+    expect(deepGrid.endDrag(true).committed).toBe(true)
+    expect(deepScheduler.getTask('leaf')).toMatchObject({ start: utc(4), end: utc(8) })
+    deepGrid.destroy()
+
+    // 2. 宽父行（200 直接子行 > 64 快速路径阈值）：普通更新走 O(1) 差分，边界收缩精确回扫
+    const wideRows: GanttRow[] = [{ id: 'wide-root', label: '宽根' }]
+    const wideTasks: GanttTask[] = []
+    for (let i = 0; i < 200; i++) {
+      const rowId = `w${i}`
+      wideRows.push({ id: rowId, label: rowId, parentId: 'wide-root' })
+      wideTasks.push(
+        makeTask(`wt${i}`, utc(2 + (i === 0 ? 0 : 2)), utc(6 + (i === 1 ? 4 : 0)), {
+          projectId: rowId,
+          progress: i % 2 === 0 ? 1 : 0,
+        }),
+      )
+    }
+    const wideCanvas = createFakeCanvas()
+    const wideScheduler = new GanttScheduler({ tasks: wideTasks })
+    const wideGrid = new GanttGrid({
+      scheduler: wideScheduler,
+      rows: wideRows,
+      ctx: wideCanvas.ctx,
+      width: 800,
+      height: 44 + 80,
+      headerHeight: 44,
+      viewRange: { start: utc(1), end: utc(15) },
+      now: () => utc(3),
+    })
+    // 拖动非边界任务 wt2（走 O(1) 快速路径）
+    wideGrid.beginDrag({ taskId: 'wt2', mode: 'resize-end', originTime: utc(6) })
+    expect(wideGrid.updateDrag(utc(8))?.canCommit).toBe(true)
+    expect(wideGrid.endDrag(true).committed).toBe(true)
+
+    // 拖动最左边界任务 wt0 向右移（触发 minStart 边界收缩精确回扫，root 新起点应变为 utc(4)）
+    wideCanvas.fillCalls.length = 0
+    wideGrid.beginDrag({ taskId: 'wt0', mode: 'move', originTime: utc(2) })
+    expect(wideGrid.updateDrag(utc(4))?.canCommit).toBe(true)
+    expect(wideGrid.endDrag(true).committed).toBe(true)
+    const rootXAfterShrink = wideGrid.timeToX(utc(4))
+    expect(
+      wideCanvas.rects.some(
+        (rect) =>
+          rect.fillStyle === defaultGanttTheme.summaryProgress &&
+          Math.abs(rect.x - rootXAfterShrink) < 1,
+      ),
+    ).toBe(true)
+    wideGrid.destroy()
   })
 })

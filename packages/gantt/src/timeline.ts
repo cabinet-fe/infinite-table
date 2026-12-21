@@ -387,6 +387,316 @@ export interface TaskDensityResult {
 
 export type TaskQueryResult = TaskDetailResult | TaskDensityResult
 
+/** 双层表头尺度模式 */
+export type HeaderScaleMode = 'minute' | 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year'
+
+/** 双层表头单个日历分段（包含完整起止边界，支持上层 sticky 贴左渲染） */
+export interface HeaderBandSegment {
+  start: number
+  end: number
+  x1: number
+  x2: number
+  label: string
+  /** 是否表示自然日格子（供表头周末弱化样式判断） */
+  isDay?: boolean
+}
+
+/** 严格父子双层表头分段布局 */
+export interface HeaderBandLayout {
+  scale: HeaderScaleMode
+  upper: HeaderBandSegment[]
+  lower: HeaderBandSegment[]
+}
+
+const WEEKDAY_NAMES = ['日', '一', '二', '三', '四', '五', '六'] as const
+const YEAR_STEPS = [1, 2, 5, 10, 20, 50, 100] as const
+
+function safeUtcTimestamp(year: number, month: number, day = 1): number | null {
+  const time = utcTimestamp(year, month, day)
+  if (!Number.isFinite(time) || time < MIN_DATE_MS || time > MAX_DATE_MS) return null
+  return time
+}
+
+function buildDaySegments(
+  axis: TimeAxis,
+  format: (date: Date, dayStart: number) => string,
+  isDay = false,
+): HeaderBandSegment[] {
+  const segments: HeaderBandSegment[] = []
+  const startDay = Math.floor(axis.start / DAY_MS) * DAY_MS
+  const endLimit = axis.end
+  for (let t = startDay; t < endLimit; t += DAY_MS) {
+    if (t + DAY_MS <= MIN_DATE_MS) continue
+    if (t > MAX_DATE_MS) break
+    const segStart = Math.max(t, MIN_DATE_MS)
+    const segEnd = Math.min(t + DAY_MS, MAX_DATE_MS)
+    if (segEnd <= segStart) continue
+    const date = new Date(segStart)
+    segments.push({
+      start: segStart,
+      end: segEnd,
+      x1: axis.timeToX(segStart),
+      x2: axis.timeToX(segEnd),
+      label: format(date, segStart),
+      isDay,
+    })
+  }
+  return segments
+}
+
+function buildMonthSegments(
+  axis: TimeAxis,
+  format: (year: number, month: number) => string,
+): HeaderBandSegment[] {
+  const segments: HeaderBandSegment[] = []
+  const clampedStart = Math.max(axis.start, MIN_DATE_MS)
+  const startDate = new Date(clampedStart)
+  let monthIndex = startDate.getUTCFullYear() * 12 + startDate.getUTCMonth()
+  while (true) {
+    const year = Math.floor(monthIndex / 12)
+    const month = monthIndex - year * 12
+    const segStart = safeUtcTimestamp(year, month, 1)
+    if (segStart === null) {
+      if (year < 0) {
+        monthIndex++
+        continue
+      }
+      break
+    }
+    if (segStart >= axis.end) break
+    const nextMonthIndex = monthIndex + 1
+    const nextYear = Math.floor(nextMonthIndex / 12)
+    const nextMonth = nextMonthIndex - nextYear * 12
+    const segEnd = safeUtcTimestamp(nextYear, nextMonth, 1) ?? MAX_DATE_MS
+    if (segEnd > axis.start) {
+      segments.push({
+        start: segStart,
+        end: segEnd,
+        x1: axis.timeToX(segStart),
+        x2: axis.timeToX(segEnd),
+        label: format(year, month + 1),
+      })
+    }
+    if (segEnd >= MAX_DATE_MS) break
+    monthIndex++
+  }
+  return segments
+}
+
+function buildYearSegments(
+  axis: TimeAxis,
+  step: number,
+  format: (year: number, nextYear: number) => string,
+): HeaderBandSegment[] {
+  const segments: HeaderBandSegment[] = []
+  const clampedStart = Math.max(axis.start, MIN_DATE_MS)
+  let year = Math.floor(new Date(clampedStart).getUTCFullYear() / step) * step
+  while (true) {
+    const segStart = safeUtcTimestamp(year, 0, 1)
+    if (segStart === null) {
+      if (year < 0) {
+        year += step
+        continue
+      }
+      break
+    }
+    if (segStart >= axis.end) break
+    const nextYear = year + step
+    const segEnd = safeUtcTimestamp(nextYear, 0, 1) ?? MAX_DATE_MS
+    if (segEnd > axis.start) {
+      segments.push({
+        start: segStart,
+        end: segEnd,
+        x1: axis.timeToX(segStart),
+        x2: axis.timeToX(segEnd),
+        label: format(year, nextYear),
+      })
+    }
+    if (segEnd >= MAX_DATE_MS) break
+    year += step
+  }
+  return segments
+}
+
+/**
+ * 计算严格父子双层表头分段（不改变 TimeAxis.ticks 既有契约）：
+ * 根据当前缩放比例自动切换 分钟 / 小时 / 日 / 周 / 月 / 季 / 年 两级日历层级。
+ */
+export function computeHeaderBands(axis: TimeAxis): HeaderBandLayout {
+  const pxPerMs = axis.pxPerMs
+  const pxPerMin = pxPerMs * MINUTE_MS
+  const pxPerHour = pxPerMs * HOUR_MS
+  const pxPerDay = pxPerMs * DAY_MS
+
+  // 1. 分钟级：上层 M月D日 周X，下层 HH:mm
+  if (pxPerHour >= 120) {
+    const stepMin = pxPerMin >= 42 ? 1 : pxPerMin * 5 >= 42 ? 5 : pxPerMin * 15 >= 42 ? 15 : 30
+    const stepMs = stepMin * MINUTE_MS
+    const upper = buildDaySegments(
+      axis,
+      (date) =>
+        `${date.getUTCMonth() + 1}月${date.getUTCDate()}日 周${WEEKDAY_NAMES[date.getUTCDay()]}`,
+    )
+    const lower: HeaderBandSegment[] = []
+    let t = Math.floor(axis.start / stepMs) * stepMs
+    while (t < axis.end) {
+      if (t >= MIN_DATE_MS && t <= MAX_DATE_MS) {
+        const segEnd = Math.min(t + stepMs, MAX_DATE_MS)
+        const date = new Date(t)
+        lower.push({
+          start: t,
+          end: segEnd,
+          x1: axis.timeToX(t),
+          x2: axis.timeToX(segEnd),
+          label: `${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}`,
+        })
+      }
+      t += stepMs
+    }
+    return { scale: 'minute', upper, lower }
+  }
+
+  // 2. 小时级：上层 M月D日 周X，下层 HH:00
+  if (pxPerDay >= 180) {
+    const stepHour =
+      pxPerHour >= 44
+        ? 1
+        : pxPerHour * 2 >= 44
+          ? 2
+          : pxPerHour * 3 >= 44
+            ? 3
+            : pxPerHour * 4 >= 44
+              ? 4
+              : 6
+    const stepMs = stepHour * HOUR_MS
+    const upper = buildDaySegments(
+      axis,
+      (date) =>
+        `${date.getUTCMonth() + 1}月${date.getUTCDate()}日 周${WEEKDAY_NAMES[date.getUTCDay()]}`,
+    )
+    const lower: HeaderBandSegment[] = []
+    let t = Math.floor(axis.start / stepMs) * stepMs
+    while (t < axis.end) {
+      if (t >= MIN_DATE_MS && t <= MAX_DATE_MS) {
+        const segEnd = Math.min(t + stepMs, MAX_DATE_MS)
+        const date = new Date(t)
+        lower.push({
+          start: t,
+          end: segEnd,
+          x1: axis.timeToX(t),
+          x2: axis.timeToX(segEnd),
+          label: `${pad2(date.getUTCHours())}:00`,
+        })
+      }
+      t += stepMs
+    }
+    return { scale: 'hour', upper, lower }
+  }
+
+  // 3. 日级：上层 YYYY年M月，下层每日一格
+  if (pxPerDay >= 20) {
+    const upper = buildMonthSegments(axis, (year, month) => `${year}年${month}月`)
+    const lower = buildDaySegments(
+      axis,
+      (date) => {
+        const day = date.getUTCDate()
+        if (pxPerDay >= 56) return `${day} 周${WEEKDAY_NAMES[date.getUTCDay()]}`
+        if (pxPerDay >= 44) return `${day} ${WEEKDAY_NAMES[date.getUTCDay()]}`
+        return String(day)
+      },
+      true,
+    )
+    return { scale: 'day', upper, lower }
+  }
+
+  // 4. 周级：上层 YYYY年M月，下层按周一分段
+  if (pxPerDay >= 6) {
+    const upper = buildMonthSegments(axis, (year, month) => `${year}年${month}月`)
+    const lower: HeaderBandSegment[] = []
+    const firstDay = Math.floor(Math.max(axis.start, MIN_DATE_MS) / DAY_MS) * DAY_MS
+    const firstDow = new Date(firstDay).getUTCDay()
+    const offsetToMonday = (firstDow + 6) % 7
+    const weekMs = 7 * DAY_MS
+    let t = firstDay - offsetToMonday * DAY_MS
+    const showMonthDay = pxPerDay * 7 >= 44
+    while (t < axis.end) {
+      const segEnd = t + weekMs
+      if (segEnd > axis.start && t >= MIN_DATE_MS && t <= MAX_DATE_MS) {
+        const date = new Date(t)
+        lower.push({
+          start: t,
+          end: Math.min(segEnd, MAX_DATE_MS),
+          x1: axis.timeToX(t),
+          x2: axis.timeToX(Math.min(segEnd, MAX_DATE_MS)),
+          label: showMonthDay
+            ? `${date.getUTCMonth() + 1}/${date.getUTCDate()}`
+            : `${date.getUTCDate()}日`,
+        })
+      }
+      t += weekMs
+    }
+    return { scale: 'week', upper, lower }
+  }
+
+  // 5. 月级：上层 YYYY年，下层 M月
+  if (pxPerDay >= 1.2) {
+    const upper = buildYearSegments(axis, 1, (year) => `${year}年`)
+    const lower = buildMonthSegments(axis, (_year, month) => `${month}月`)
+    return { scale: 'month', upper, lower }
+  }
+
+  // 6. 季级：上层 YYYY年，下层 Q1..Q4
+  if (pxPerDay * 90 >= 32) {
+    const upper = buildYearSegments(axis, 1, (year) => `${year}年`)
+    const lower: HeaderBandSegment[] = []
+    const clampedStart = Math.max(axis.start, MIN_DATE_MS)
+    const startDate = new Date(clampedStart)
+    let quarterIndex = startDate.getUTCFullYear() * 4 + Math.floor(startDate.getUTCMonth() / 3)
+    while (true) {
+      const year = Math.floor(quarterIndex / 4)
+      const q = quarterIndex - year * 4
+      const segStart = safeUtcTimestamp(year, q * 3, 1)
+      if (segStart === null) {
+        if (year < 0) {
+          quarterIndex++
+          continue
+        }
+        break
+      }
+      if (segStart >= axis.end) break
+      const nextQ = quarterIndex + 1
+      const nextYear = Math.floor(nextQ / 4)
+      const nextQuarter = nextQ - nextYear * 4
+      const segEnd = safeUtcTimestamp(nextYear, nextQuarter * 3, 1) ?? MAX_DATE_MS
+      if (segEnd > axis.start) {
+        lower.push({
+          start: segStart,
+          end: segEnd,
+          x1: axis.timeToX(segStart),
+          x2: axis.timeToX(segEnd),
+          label: `Q${q + 1}`,
+        })
+      }
+      if (segEnd >= MAX_DATE_MS) break
+      quarterIndex++
+    }
+    return { scale: 'quarter', upper, lower }
+  }
+
+  // 7. 年级：上层跨年区间，下层年份
+  let yearStep: number = YEAR_STEPS[YEAR_STEPS.length - 1]!
+  for (const candidate of YEAR_STEPS) {
+    if (candidate * 365 * pxPerDay >= 48) {
+      yearStep = candidate
+      break
+    }
+  }
+  const upperStep = yearStep === 1 ? 10 : yearStep * 5
+  const upper = buildYearSegments(axis, upperStep, (year, nextYear) => `${year}–${nextYear - 1}年`)
+  const lower = buildYearSegments(axis, yearStep, (year) => `${year}年`)
+  return { scale: 'year', upper, lower }
+}
+
 /** 单行任务索引配置 */
 export interface TaskIndexOptions {
   /** 详细模式可见任务数上限，默认 1500 */
