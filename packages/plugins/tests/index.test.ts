@@ -7,9 +7,7 @@ describe('plugins 公共入口', () => {
     const lifecycle: string[] = []
     const plugin: EnginePlugin = {
       name: 'entry-smoke',
-      mount: (engine) => {
-        // 参数类型为引擎装配协议面 EngineAssembly（P7：契约类型断言在编译层完成）
-        void engine
+      mount: () => {
         lifecycle.push('mounted')
         return () => {
           lifecycle.push('disposed')

@@ -223,7 +223,7 @@ export class Sheet {
         createRange(this.merges.resolveAnchor(addr), this.merges.resolveAnchor(addr)),
     )
     this.selection.on((state) => this.emitter.emit('selection-change', state))
-    this.history = new HistoryManager(this.boundApplyPatch)
+    this.history = new HistoryManager(this.applyPatch)
     this.history.onChange((state) => this.emitter.emit('history-change', state))
     this.formulaGraph = formulaGraph ?? new FormulaEngine()
     this.formulaGraph.registerSheet(this)
@@ -728,7 +728,7 @@ export class Sheet {
   executeCommand<R = void>(commandId: string, params: unknown): R | undefined {
     return this.runInBatch(() => {
       const result = defaultCommandRegistry.execute<R>(
-        { sheet: this, applyPatch: this.boundApplyPatch },
+        { sheet: this, applyPatch: this.applyPatch },
         commandId,
         params,
       )
@@ -793,13 +793,13 @@ export class Sheet {
 
   /**
    * 应用依赖图重算的派生补丁（删除 sheet 联动等不入 undo 的场景）。
-   * 与 recalcAfterCommand 走同一变更通道（boundApplyPatch）；不推入历史。
+   * 与 recalcAfterCommand 走同一变更通道（applyPatch）；不推入历史。
    * @internal
    */
   applyDerivedPatches(patches: CellPatch[]): void {
     if (patches.length === 0) return
     this.runInBatch(() => {
-      for (const patch of patches) this.boundApplyPatch(patch, 'redo')
+      for (const patch of patches) this.applyPatch(patch, 'redo')
     })
   }
 
@@ -1301,21 +1301,17 @@ export class Sheet {
     }
   }
 
-  private readonly boundApplyPatch = (patch: Patch, direction: PatchDirection): void => {
-    // 跨表重算的派生补丁路由到目标 sheet（回放经源 sheet 历史时同样按此路由）
-    const target = patch.kind === 'cell' ? (patch.sheet ?? this) : this
-    target.applyPatch(patch, direction)
-  }
-
   /** 应用补丁：命令执行与 undo/redo 回放共用的唯一变更通道 */
-  private applyPatch(patch: Patch, direction: PatchDirection): void {
+  private readonly applyPatch = (patch: Patch, direction: PatchDirection): void => {
     if (patch.kind === 'cell') {
+      // 跨表重算的派生补丁路由到目标 sheet（回放经源 sheet 历史时同样按此路由）
+      const target = patch.sheet ?? this
       const data = direction === 'redo' ? patch.after : patch.before
       const previous = direction === 'redo' ? patch.before : patch.after
-      this.store.setCell(patch.addr, data)
+      target.store.setCell(patch.addr, data)
       // 公式依赖图同步（f 增/删/改 → 节点增/删/重建；undo/redo 回放同样覆盖）
-      this.formulaGraph.syncCell(this, patch.addr, previous, data)
-      this.emitter.emit('cell-change', { addr: patch.addr })
+      target.formulaGraph.syncCell(target, patch.addr, previous, data)
+      target.emitter.emit('cell-change', { addr: patch.addr })
       return
     }
     if (patch.kind === 'merge') {
@@ -1428,7 +1424,7 @@ export class Sheet {
     }
     const derived = this.formulaGraph.recalc(changed)
     if (derived.length === 0) return undefined
-    for (const patch of derived) this.boundApplyPatch(patch, 'redo')
+    for (const patch of derived) this.applyPatch(patch, 'redo')
     return { redo: derived, undo: [...derived].reverse() }
   }
 }

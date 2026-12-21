@@ -90,7 +90,7 @@ function defaultLoadImage(
   return new Promise((resolve, reject) => {
     const img = new Image()
     if (crossOrigin != null) {
-      img.crossOrigin = crossOrigin
+      img.setAttribute('crossorigin', crossOrigin)
     }
     img.onload = () => resolve({ source: img, width: img.naturalWidth, height: img.naturalHeight })
     img.onerror = () => reject(new Error(`image load failed: ${url}`))

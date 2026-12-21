@@ -410,7 +410,7 @@ export class PivotGrid implements EngineAssembly {
 
   // ---- EngineAssembly 转发面（协议插件挂本引擎即生效） ----
 
-  get host() {
+  get host(): EngineAssembly['host'] {
     return this.table.host
   }
 

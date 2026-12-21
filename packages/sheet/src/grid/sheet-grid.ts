@@ -468,7 +468,7 @@ export class SheetGrid implements EngineAssembly {
 
   // ---- EngineAssembly 协议面（插件直接挂本引擎即生效） ----
 
-  get host() {
+  get host(): EngineAssembly['host'] {
     return this.table.host
   }
 
